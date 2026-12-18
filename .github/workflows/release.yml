@@ -12,7 +12,7 @@ jobs:
   build:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Tag matches VERSION
         if: github.ref_type == 'tag'
@@ -37,7 +37,7 @@ jobs:
         env: { APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
         run: ./dmg.sh && (cd dist && shasum -a 256 -c *.sha256)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: dmg, path: dist/* }
 
       - name: Publish release

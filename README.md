@@ -54,7 +54,7 @@ shasum -a 256 -c KS-Cache-Cleaner-1.1.dmg.sha256
 แก้เลขใน `VERSION` แล้ว push tag ที่ตรงกัน GitHub Actions จะ build, ตรวจ และขึ้น Release ให้เอง
 
 ```sh
-echo 1.3 > VERSION && git commit -am 'Release 1.3' && git tag v1.3 && git push --follow-tags
+echo 1.3 > VERSION && git commit -am 'Release 1.3' && git tag v1.3 && git push && git push origin v1.3
 ```
 
 เลขเวอร์ชันอยู่ในไฟล์ `VERSION`
