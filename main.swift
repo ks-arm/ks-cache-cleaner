@@ -1,0 +1,424 @@
+// KS Cache Cleaner: menu bar app. Shows cache size per app, click to clear.
+// Build: ./build.sh  -> ~/Applications/KS Cache Cleaner.app
+import SwiftUI
+import AppKit
+import Combine
+import UserNotifications
+
+struct CacheGroup: Identifiable {
+    let id: String
+    let items: [CacheItem]
+    var bytes: Int64 { items.reduce(0) { $0 + max(0, $1.bytes) } }
+}
+
+@MainActor final class Model: ObservableObject {
+    let p = Prefs()
+    @Published var items: [CacheItem] = []      // fast scan
+    @Published var extras: [CacheItem] = []     // node_modules, Docker, Homebrew
+    @Published var free: Int64 = 0
+    @Published var total: Int64 = 0
+    @Published var busy = false
+    @Published var scanningExtras = false
+    @Published var confirm = false
+    @Published var history: [HistoryEntry] = loadHistory()
+    var notified = false
+    var extrasAt = Date.distantPast    // slow scan is reused for 10 min
+    var subs: Set<AnyCancellable> = []
+
+    var all: [CacheItem] { items + extras }
+    var usedPct: Int { total > 0 ? Int((Double(total - free) / Double(total) * 100).rounded()) : 0 }
+    var warn: Bool { usedPct >= p.warnPct }
+    var bulk: [CacheItem] { all.filter(isBulk) }
+    var clearable: Int64 { bulk.reduce(0) { $0 + $1.bytes } }
+    var freedTotal: Int64 { history.reduce(0) { $0 + $1.bytes } }
+    var groups: [CacheGroup] {
+        let d = Dictionary(grouping: all, by: category)
+        return categoryOrder.compactMap { c in d[c].map { CacheGroup(id: c, items: $0) } }
+    }
+
+    init() {
+        p.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subs)
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        updateDisk()
+        // keep the menu bar % fresh while the panel is closed
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+            Task { @MainActor in self.updateDisk() }
+        }
+        // ponytail: 15-min poll for auto-clean; launchd calendar jobs if exact times ever matter
+        Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { _ in
+            Task { @MainActor in self.checkAuto() }
+        }
+    }
+
+    func notify(_ title: String, _ body: String) {
+        guard p.notify else { return }
+        let c = UNMutableNotificationContent()
+        c.title = title; c.body = body; c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    }
+
+    func updateDisk() {
+        (free, total) = diskStats()
+        // notify once per crossing; re-arm when usage drops below the threshold
+        if warn && !notified {
+            notified = true
+            notify("Disk almost full (\(usedPct)%)", "Only \(fmt(free)) free. Open KS Cache Cleaner to clear caches.")
+            checkAuto()
+        } else if !warn { notified = false }
+    }
+
+    /// force: also redo the slow scan (node_modules, Docker, Homebrew) even if it is recent.
+    func refresh(force: Bool = false) {
+        guard !busy else { return }
+        busy = true
+        let o = p.opts
+        let slow = force || Date().timeIntervalSince(extrasAt) > 600
+        Task.detached {
+            let r = scan(o)
+            await MainActor.run { self.items = r; self.updateDisk(); self.busy = false; self.scanningExtras = slow }
+            guard slow else { return }
+            let x = scanExtras(o)
+            await MainActor.run { self.extras = x; self.scanningExtras = false; self.extrasAt = Date() }
+        }
+    }
+
+    /// Clear items, rescan, and log how much was freed.
+    func perform(_ sel: [CacheItem], auto: Bool = false) {
+        guard !sel.isEmpty, !busy else { return }
+        busy = true
+        let o = p.opts
+        Task.detached {
+            var trashFreed: Int64 = 0
+            for it in sel {
+                if case .trash = it.kind, it.bytes < 0 {
+                    // size unknown without Full Disk Access: measure free space around the empty
+                    let before = diskStats().0; clear(it); trashFreed = max(0, diskStats().0 - before)
+                } else { clear(it) }
+            }
+            let r = scan(o)
+            await MainActor.run { self.items = r; self.updateDisk(); self.busy = false; self.scanningExtras = true }
+            let x = scanExtras(o)
+            let after = Dictionary((r + x).map { ($0.id, $0.bytes) }, uniquingKeysWith: { a, _ in a })
+            let freed = trashFreed + sel.reduce(0) { $0 + max(0, $1.bytes - max(0, after[$1.id] ?? 0)) }
+            await MainActor.run {
+                self.extras = x; self.scanningExtras = false; self.extrasAt = Date()
+                self.record(sel, freed: freed, auto: auto)
+            }
+        }
+    }
+
+    func record(_ sel: [CacheItem], freed: Int64, auto: Bool) {
+        let names = sel.map(\.name)
+        let what = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " +\(names.count - 3) more" : "")
+        history.append(HistoryEntry(date: Date(), bytes: freed, auto: auto, what: what))
+        saveHistory(history)
+        if auto { notify("Auto-clean freed \(fmt(freed))", what) }
+    }
+
+    func clearHistory() { history = []; saveHistory(history) }
+
+    /// Run auto-clean when its schedule is due, or the disk is over the threshold.
+    func checkAuto(force: Bool = false) {
+        guard !busy else { return }
+        let since = Date().timeIntervalSince(p.lastAuto)
+        var due = force
+        if let iv = p.autoInterval, since >= iv { due = true }
+        if p.autoWhenFull && warn && since >= 3600 { due = true }
+        guard due else { return }
+        p.lastAuto = Date()
+        let o = p.opts
+        let (c, b, d, n) = (p.autoCaches, p.autoBrew, p.autoDocker, p.autoNode)
+        busy = true
+        Task.detached {
+            let cand = scan(o) + ((b || d || n) ? scanExtras(o) : [])
+            let sel = cand.filter { it in
+                if it.protected { return false }
+                switch it.kind {
+                case .folder: return c && isBulk(it)
+                case .wholeDir: return n
+                case .command: return it.id.hasPrefix("brew:") ? b : d
+                case .trash: return false   // never empty Trash automatically
+                }
+            }
+            await MainActor.run {
+                self.busy = false
+                if sel.isEmpty { self.notify("Auto-clean: nothing to clear", "Disk is already clean.") }
+                else { self.perform(sel, auto: true) }
+            }
+        }
+    }
+}
+
+// MARK: menu bar panel
+
+struct Panel: View {
+    @ObservedObject var m: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("Used \(m.usedPct)% · Free \(fmt(m.free)) of \(fmt(m.total))").font(.headline)
+                        .foregroundStyle(m.warn ? .red : .primary)
+                    Text("Clearable: \(fmt(m.clearable))").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if m.busy || m.scanningExtras { ProgressView().controlSize(.small) }
+                Button { m.refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }.disabled(m.busy)
+                Button { SettingsWindow.show(m) } label: { Image(systemName: "gearshape") }
+            }
+            ProgressView(value: Double(m.usedPct), total: 100).tint(m.warn ? .red : .accentColor)
+            if m.warn {
+                Label("Disk almost full (≥\(m.p.warnPct)%). Clear caches below.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.red)
+            }
+            Divider()
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(m.groups) { g in
+                        GroupHeader(m: m, g: g)
+                        ForEach(g.items) { it in Row(m: m, it: it) }
+                    }
+                    if m.scanningExtras {
+                        Text("Scanning old projects, Docker, Homebrew…").font(.caption).foregroundStyle(.secondary)
+                            .padding(.top, 8)
+                    }
+                }
+            }
+            .frame(height: 440)
+            Divider()
+            if let last = m.history.last {
+                Text("Freed so far: \(fmt(m.freedTotal)) · last \(last.date.formatted(.relative(presentation: .named)))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            // inline confirm: a modal .alert steals focus and closes the menu bar panel
+            if m.confirm {
+                Text("Clear all caches (\(fmt(m.clearable)))? Apps re-download what they need. Trash, Docker, old projects, Xcode Archives and locked items are skipped.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Cancel") { m.confirm = false }
+                    Spacer()
+                    Button("Clear") { m.confirm = false; m.perform(m.bulk) }
+                        .buttonStyle(.borderedProminent).tint(.red)
+                }
+            } else {
+                HStack {
+                    Button("Clear all (\(fmt(m.clearable)))") { m.confirm = true }.disabled(m.busy || m.clearable == 0)
+                    Spacer()
+                    Button("Quit") { NSApp.terminate(nil) }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 460)
+        .onAppear { m.confirm = false; m.refresh() }
+    }
+}
+
+struct GroupHeader: View {
+    @ObservedObject var m: Model
+    let g: CacheGroup
+    var body: some View {
+        let gb = g.items.filter(isBulk)
+        HStack {
+            Image(systemName: categoryIcon[g.id] ?? "folder").frame(width: 20)
+            Text(g.id).font(.subheadline.bold())
+            Text("\(g.items.count)").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Text(fmt(g.bytes)).font(.subheadline.bold()).monospacedDigit()
+            if gb.count > 1 {
+                Button("Clear") { m.perform(gb) }.controlSize(.small).frame(width: 56).disabled(m.busy)
+            } else {
+                Color.clear.frame(width: 56, height: 1)
+            }
+        }
+        .padding(.top, 8).padding(.bottom, 2)
+        Divider()
+    }
+}
+
+struct Row: View {
+    @ObservedObject var m: Model
+    let it: CacheItem
+    var isFolder: Bool { if case .command = it.kind { return false }; return true }
+    var button: String {
+        switch it.kind { case .trash: return "Empty"; case .wholeDir: return "Delete"; default: return "Clear" }
+    }
+    var body: some View {
+        HStack {
+            Group {
+                if let p = it.appPath {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: p)).resizable()
+                } else {
+                    Image(systemName: it.detail.hasPrefix("macOS") ? "gearshape" : isFolder ? "folder" : "terminal")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(it.name).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(it.protected ? .secondary : .primary)
+                Text(it.detail + (isFolder ? " · " + it.id.replacingOccurrences(of: home.path, with: "~") : ""))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            Text(it.bytes < 0 ? "—" : fmt(it.bytes)).monospacedDigit().foregroundStyle(.secondary)
+            if it.protected {
+                Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 56)
+            } else {
+                Button(button) { m.perform([it]) }.controlSize(.small).frame(width: 56).disabled(m.busy)
+            }
+        }
+        .padding(.vertical, 2)
+        .help(it.id)
+        .contextMenu {
+            if isFolder {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([it.url]) }
+            }
+        }
+        .padding(.leading, 12)
+    }
+}
+
+// MARK: settings window
+
+@MainActor enum SettingsWindow {
+    static var w: NSWindow?
+    static func show(_ m: Model) {
+        if w == nil {
+            let win = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(m: m, p: m.p)))
+            win.title = "KS Cache Cleaner Settings"
+            win.styleMask = [.titled, .closable]
+            win.isReleasedWhenClosed = false
+            win.center()
+            w = win
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        w?.makeKeyAndOrderFront(nil)
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var m: Model
+    @ObservedObject var p: Prefs
+
+    var body: some View {
+        TabView {
+            general.tabItem { Label("General", systemImage: "gearshape") }
+            projects.tabItem { Label("Old projects", systemImage: "folder.badge.minus") }
+            auto.tabItem { Label("Auto-clean", systemImage: "clock.arrow.circlepath") }
+            historyTab.tabItem { Label("History", systemImage: "chart.bar") }
+        }
+        .padding()
+        .frame(width: 520, height: 420)
+    }
+
+    var general: some View {
+        Form {
+            Section("Disk warning") {
+                Slider(value: Binding(get: { Double(p.warnPct) }, set: { p.warnPct = Int($0) }), in: 70...99, step: 1) {
+                    Text("Warn at \(p.warnPct)%")
+                }
+                Toggle("Show notifications", isOn: $p.notify)
+            }
+            Section("Locked (never cleared)") {
+                TextField("Folder names containing", text: $p.lockedText)
+                Text("Comma-separated. Any cache folder whose name contains one of these words is locked.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    var projects: some View {
+        Form {
+            Section("Folders to scan for node_modules") {
+                ForEach(p.nodeRoots, id: \.self) { r in
+                    HStack {
+                        Text(r.replacingOccurrences(of: home.path, with: "~")).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button { p.nodeRoots.removeAll { $0 == r } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                Button("Add folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = true
+                    if panel.runModal() == .OK {
+                        for u in panel.urls where !p.nodeRoots.contains(u.path) { p.nodeRoots.append(u.path) }
+                    }
+                }
+            }
+            Section("Age") {
+                Stepper("Project untouched for \(p.nodeAgeDays) days", value: $p.nodeAgeDays, in: 7...365, step: 7)
+                Text("Only node_modules of projects with no file changes for this long are listed. Run npm install to bring one back.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    var auto: some View {
+        Form {
+            Section("When") {
+                Picker("Schedule", selection: $p.autoMode) {
+                    Text("Off").tag("off"); Text("Daily").tag("daily"); Text("Weekly").tag("weekly")
+                }
+                .pickerStyle(.segmented)
+                Toggle("Also when disk reaches \(p.warnPct)% (at most once an hour)", isOn: $p.autoWhenFull)
+            }
+            Section("What to clear") {
+                Toggle("App & developer caches", isOn: $p.autoCaches)
+                Toggle("Homebrew cleanup", isOn: $p.autoBrew)
+                Toggle("Docker unused images, build cache, stopped containers", isOn: $p.autoDocker)
+                Toggle("node_modules of old projects", isOn: $p.autoNode)
+                Text("Trash, Xcode Archives, Docker volumes and locked items are never auto-cleared.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                HStack {
+                    Text(p.lastAuto == .distantPast ? "Never run" :
+                         "Last run \(p.lastAuto.formatted(date: .abbreviated, time: .shortened))")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Run now") { m.checkAuto(force: true) }.disabled(m.busy)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    var historyTab: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text("Freed in total: \(fmt(m.freedTotal))").font(.headline)
+                Spacer()
+                Button("Clear history") { m.clearHistory() }.disabled(m.history.isEmpty)
+            }
+            List(m.history.reversed()) { h in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(h.date.formatted(date: .abbreviated, time: .shortened)) + Text(h.auto ? "  · auto" : "").foregroundColor(.secondary)
+                        Text(h.what).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Text(fmt(h.bytes)).monospacedDigit()
+                }
+            }
+        }
+    }
+}
+
+@main struct CacheCleanerApp: App {
+    @StateObject var m = Model()
+    var body: some Scene {
+        MenuBarExtra {
+            Panel(m: m)
+        } label: {
+            // badge: warning icon replaces the drive icon when near full
+            Image(systemName: m.warn ? "exclamationmark.triangle.fill" : "internaldrive")
+            Text("\(m.usedPct)%")
+        }
+        .menuBarExtraStyle(.window)
+    }
+}

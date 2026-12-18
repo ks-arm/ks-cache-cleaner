@@ -1,0 +1,379 @@
+// Scanning and clearing: app caches, dev caches, Trash, old node_modules, Docker, Homebrew.
+import AppKit
+
+enum Kind {
+    case folder                 // delete contents, keep folder
+    case trash                  // empty via Finder
+    case wholeDir               // delete the folder itself (node_modules)
+    case command([String])      // run argv (docker / brew)
+}
+
+struct CacheItem: Identifiable {
+    let id: String              // path or pseudo id
+    let name: String
+    let detail: String          // what it is, shown under the name
+    let appPath: String?        // installed app, for its icon
+    let url: URL
+    var bytes: Int64            // -1 = unknown
+    let protected: Bool         // never cleared
+    var kind: Kind = .folder
+    var category: String? = nil // fixed category, else derived
+}
+
+/// Settings snapshot passed to background scans.
+struct ScanOpts {
+    var locked: [String]
+    var nodeRoots: [String]
+    var nodeAgeDays: Int
+}
+
+let home = FileManager.default.homeDirectoryForCurrentUser
+let trashURL = home.appendingPathComponent(".Trash")
+
+// Dev tool caches outside ~/Library/Caches
+let extraDirs: [(String, String, String)] = [
+    ("npm", ".npm/_cacache", "Node.js package downloads"),
+    ("Gradle", ".gradle/caches", "Java/Android build cache"),
+    ("Bun", ".bun/install/cache", "Bun package downloads"),
+    ("Yarn", "Library/Caches/Yarn", "Yarn package downloads"),
+    ("pip", "Library/Caches/pip", "Python package downloads"),
+    ("Xcode DerivedData", "Library/Developer/Xcode/DerivedData", "Xcode build output, rebuilt on next build"),
+    ("Xcode iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", "Device symbols, re-copied when a device connects"),
+    ("Xcode Archives", "Library/Developer/Xcode/Archives", "Old app archives (keep if you need dSYMs)"),
+    ("iOS Simulator caches", "Library/Developer/CoreSimulator/Caches", "Simulator runtime caches"),
+]
+
+// Folders that are not an app bundle id: name, description, bundle id for the icon.
+// ponytail: hand-kept list; unknown folders still show with their folder name
+let known: [String: (String, String, String?)] = [
+    "Google": ("Google Chrome", "Chrome & Google apps cache", "com.google.Chrome"),
+    "BraveSoftware": ("Brave Browser", "Browser cache", "com.brave.Browser"),
+    "CloudKit": ("iCloud", "iCloud sync cache (macOS)", nil),
+    "GeoServices": ("Maps & Location", "Map tiles (macOS)", "com.apple.Maps"),
+    "FamilyCircle": ("Family Sharing", "macOS service", nil),
+    "familycircled": ("Family Sharing", "macOS service", nil),
+    "bun": ("Bun", "JavaScript runtime cache", nil),
+    "io.sentry": ("Sentry", "Crash reports queued by apps", nil),
+    "dotslash": ("React Native DevTools", "Debugger downloads (via DotSlash), safe to clear", nil),
+    "@zcodedesktop-updater": ("Z Code updater", "Downloaded app updates", nil),
+    "openbot-updater": ("OpenBot updater", "Downloaded app updates", nil),
+    "claude-cli-nodejs": ("Claude Code", "CLI cache", nil),
+    "claude-hostloop-plugins": ("Claude Code", "Plugin cache", nil),
+    "ms-playwright": ("Playwright", "Test browsers", nil),
+    "node-gyp": ("node-gyp", "Node.js native build headers", nil),
+    "go-build": ("Go", "Go build cache", nil),
+    "CocoaPods": ("CocoaPods", "iOS dependency cache", nil),
+    "typescript": ("TypeScript", "Type definitions cache", nil),
+    "JetBrains": ("JetBrains IDEs", "IDE index & cache", nil),
+    "opencode": ("OpenCode", "CLI cache", nil),
+    "kilo": ("Kilo Code", "CLI cache", nil),
+    "puppeteer": ("Puppeteer", "Test browsers", nil),
+    "gh": ("GitHub CLI", "CLI cache", nil),
+    "codex-runtimes": ("Codex", "Runtime binaries (in use)", nil),
+    "gitstatus": ("Powerlevel10k", "Git status helper binary", nil),
+    "mesa_shader_cache": ("Mesa", "GPU shader cache", nil),
+    "com.google.GoogleUpdater": ("Google Updater", "Downloaded app updates", nil),
+    "GameKit": ("Game Center", "macOS service", nil),
+]
+
+// MARK: categories
+
+let cOld = "Old projects (node_modules)", cDocker = "Docker & Homebrew"
+let categoryOrder = ["Trash", "Browsers", "Apps", "App updates", "Developer tools", cDocker, cOld, "Xcode & Simulator",
+                     "macOS system", "Leftovers (app removed)", "Other", "Locked (in use)"]
+let categoryIcon: [String: String] = [
+    "Trash": "trash", "Browsers": "globe", "Apps": "square.grid.2x2", "App updates": "arrow.down.circle",
+    "Developer tools": "hammer", cDocker: "shippingbox", cOld: "folder.badge.minus", "Xcode & Simulator": "iphone",
+    "macOS system": "gearshape", "Leftovers (app removed)": "questionmark.folder", "Other": "folder",
+    "Locked (in use)": "lock",
+]
+// ponytail: folder-name lists; unknown names fall back to detail-based rules below
+let browserFolders: Set<String> = ["Google", "BraveSoftware", "com.apple.Safari", "com.apple.Safari.SafeBrowsing",
+    "com.operasoftware.OperaGX", "com.operasoftware.Opera", "Firefox", "org.mozilla.firefox",
+    "com.microsoft.edgemac", "company.thebrowser.Browser", "com.vivaldi.Vivaldi"]
+let devFolders: Set<String> = ["bun", "dotslash", "ms-playwright", "node-gyp", "go-build", "CocoaPods",
+    "typescript", "JetBrains", "opencode", "kilo", "puppeteer", "gh", "mesa_shader_cache", "pip", "Yarn",
+    "claude-cli-nodejs", "claude-hostloop-plugins", "io.sentry"]
+
+func category(_ it: CacheItem) -> String {
+    if let c = it.category { return c }
+    let folder = it.url.lastPathComponent
+    if case .trash = it.kind { return "Trash" }
+    if it.protected { return "Locked (in use)" }
+    if it.id.contains("/Library/Developer/") { return "Xcode & Simulator" }
+    if browserFolders.contains(folder) { return "Browsers" }
+    if devFolders.contains(folder) || !it.id.contains("/Library/Caches/") { return "Developer tools" }
+    if it.detail.contains("updates") { return "App updates" }
+    if it.detail.contains("macOS") { return "macOS system" }
+    if it.detail.contains("leftover") { return "Leftovers (app removed)" }
+    if it.detail == "Unknown" { return "Other" }
+    return "Apps"
+}
+
+/// Included in "Clear all" / group Clear: safe to re-download. Trash, Archives, Docker and
+/// old projects need an explicit click (data you may still want).
+func isBulk(_ it: CacheItem) -> Bool {
+    if it.protected || it.bytes == 0 { return false }
+    switch it.kind {
+    case .trash, .wholeDir: return false
+    case .command(let a): return a.first?.hasSuffix("brew") == true
+    case .folder: return it.url.lastPathComponent != "Archives"
+    }
+}
+
+// MARK: helpers
+
+func dirSize(_ url: URL) -> Int64 {
+    let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .isRegularFileKey]
+    guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys,
+                                                  options: [], errorHandler: { _, _ in true }) else { return 0 }
+    var total: Int64 = 0
+    for case let f as URL in e {
+        if let v = try? f.resourceValues(forKeys: Set(keys)), v.isRegularFile == true {
+            total += Int64(v.totalFileAllocatedSize ?? 0)
+        }
+    }
+    return total
+}
+
+func appURL(_ bundleID: String) -> URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) }
+func appName(_ u: URL) -> String { FileManager.default.displayName(atPath: u.path).replacingOccurrences(of: ".app", with: "") }
+
+/// Folder name -> (name, detail, app path for icon)
+func describe(_ folder: String) -> (String, String, String?) {
+    var id = folder, suffix = "App cache"
+    if id.hasSuffix(".ShipIt") { id = String(id.dropLast(7)); suffix = "Downloaded app updates" }
+    if let (n, d, b) = known[id] { return (n, d, b.flatMap(appURL)?.path) }
+    if let app = appURL(id) { return (appName(app), suffix, app.path) }
+    if id.hasPrefix("com.apple.") { return (String(id.dropFirst(10)), "macOS system service", nil) }
+    if id.contains(".") { return (id, "App not installed (leftover)", nil) }
+    return (id, "Unknown", nil)
+}
+
+/// Run a CLI with a sane PATH (GUI apps get a minimal one). Returns (exit code, stdout+stderr).
+func run(_ argv: [String], timeout: TimeInterval = 300) -> (Int32, String) {
+    let p = Process(), pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: argv[0])
+    p.arguments = Array(argv.dropFirst())
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + home.path + "/.orbstack/bin"
+    env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+    env["HOMEBREW_NO_ENV_HINTS"] = "1"
+    p.environment = env
+    p.standardOutput = pipe; p.standardError = pipe
+    do { try p.run() } catch { return (-1, "") }
+    let deadline = Date().addingTimeInterval(timeout)
+    DispatchQueue.global().async { while p.isRunning && Date() < deadline { usleep(200_000) }; if p.isRunning { p.terminate() } }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+/// "20.8GB" / "77.3MB" / "512kB" (decimal units, as docker and brew print) -> bytes
+func parseSize(_ s: String) -> Int64 {
+    let t = s.trimmingCharacters(in: .whitespaces)
+    let num = t.prefix { "0123456789.".contains($0) }
+    guard let v = Double(num) else { return 0 }
+    let unit = t.dropFirst(num.count).uppercased()
+    let mult: Double = unit.hasPrefix("T") ? 1e12 : unit.hasPrefix("G") ? 1e9 : unit.hasPrefix("M") ? 1e6 : unit.hasPrefix("K") ? 1e3 : 1
+    return Int64(v * mult)
+}
+
+func firstExisting(_ paths: [String]) -> String? { paths.first { FileManager.default.isExecutableFile(atPath: $0) } }
+
+// MARK: scans
+
+/// Fast scan: app/dev caches + Trash.
+func scan(_ o: ScanOpts) -> [CacheItem] {
+    var items: [CacheItem] = []
+    let fm = FileManager.default
+    let isLocked = { (n: String) in o.locked.contains { !$0.isEmpty && n.lowercased().contains($0) } }
+    let caches = home.appendingPathComponent("Library/Caches")
+    var skip = Set(extraDirs.map { home.appendingPathComponent($0.1).path })
+    skip.insert(caches.appendingPathComponent("Homebrew").path)   // covered by "brew cleanup" item
+    for sub in (try? fm.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil)) ?? [] {
+        if skip.contains(sub.path) { continue }
+        let n = sub.lastPathComponent
+        let (name, detail, app) = describe(n)
+        items.append(CacheItem(id: sub.path, name: name, detail: detail, appPath: app, url: sub, bytes: dirSize(sub), protected: isLocked(n)))
+    }
+    for (name, rel, detail) in extraDirs {
+        let u = home.appendingPathComponent(rel)
+        if fm.fileExists(atPath: u.path) {
+            items.append(CacheItem(id: u.path, name: name, detail: detail, appPath: nil, url: u, bytes: dirSize(u), protected: false))
+        }
+    }
+    let dotCache = home.appendingPathComponent(".cache")
+    for sub in (try? fm.contentsOfDirectory(at: dotCache, includingPropertiesForKeys: nil)) ?? [] {
+        // only folders: loose files in ~/.cache can be user scripts, not cache
+        guard (try? sub.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+        let n = sub.lastPathComponent
+        // codex-runtimes / gitstatus hold binaries, not just cache
+        let prot = ["codex-runtimes", "gitstatus"].contains(n) || isLocked(n)
+        let (name, detail, app) = describe(n)
+        items.append(CacheItem(id: sub.path, name: name, detail: detail, appPath: app, url: sub, bytes: dirSize(sub), protected: prot))
+    }
+    var list = items.filter { $0.bytes > 1_000_000 }.sorted { $0.bytes > $1.bytes }
+    // Trash: reading ~/.Trash needs Full Disk Access; size -1 = unknown, still offer Empty
+    let tb: Int64 = (try? fm.contentsOfDirectory(atPath: trashURL.path)) == nil ? -1 : dirSize(trashURL)
+    if tb != 0 {
+        list.insert(CacheItem(id: trashURL.path, name: "Trash", detail: "Deleted files, emptied via Finder",
+                              appPath: "/System/Library/CoreServices/Finder.app", url: trashURL, bytes: tb,
+                              protected: false, kind: .trash), at: 0)
+    }
+    return list
+}
+
+/// Slow scan: old node_modules, Docker, Homebrew.
+func scanExtras(_ o: ScanOpts) -> [CacheItem] {
+    var out = oldNodeModules(roots: o.nodeRoots, ageDays: o.nodeAgeDays)
+    out += dockerItems()
+    if let b = brewItem() { out.append(b) }
+    return out
+}
+
+let skipUnderHome: Set<String> = ["Library", "Applications", "Movies", "Music", "Pictures", "OrbStack"]
+let skipInProject: Set<String> = ["node_modules", ".git", "dist", "build", ".next", "coverage"]
+
+/// node_modules whose project had no file changes for `ageDays`.
+func oldNodeModules(roots: [String], ageDays: Int) -> [CacheItem] {
+    let fm = FileManager.default
+    let cutoff = Date().addingTimeInterval(-Double(ageDays) * 86400)
+    var out: [CacheItem] = []
+    var seen = Set<String>()
+    for root in roots {
+        let r = URL(fileURLWithPath: (root as NSString).expandingTildeInPath)
+        guard let e = fm.enumerator(at: r, includingPropertiesForKeys: [.isDirectoryKey],
+                                    options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                                    errorHandler: { _, _ in true }) else { continue }
+        for case let u as URL in e {
+            // ponytail: depth cap keeps scans of big volumes fast; raise if projects sit deeper
+            if e.level > 6 { e.skipDescendants(); continue }
+            guard (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+            if r.path == home.path && e.level == 1 && skipUnderHome.contains(u.lastPathComponent) { e.skipDescendants(); continue }
+            guard u.lastPathComponent == "node_modules" else { continue }
+            e.skipDescendants()
+            let project = u.deletingLastPathComponent()
+            guard !seen.contains(u.path), let last = newestChange(project, after: cutoff), last < cutoff else { continue }
+            seen.insert(u.path)
+            let days = Int(Date().timeIntervalSince(last) / 86400)
+            let parent = project.deletingLastPathComponent().lastPathComponent
+            out.append(CacheItem(id: u.path, name: parent + "/" + project.lastPathComponent,
+                                 detail: "Untouched \(days) days · run npm install to restore",
+                                 appPath: nil, url: u, bytes: dirSize(u), protected: false,
+                                 kind: .wholeDir, category: cOld))
+        }
+    }
+    return out.filter { $0.bytes > 1_000_000 }.sorted { $0.bytes > $1.bytes }
+}
+
+/// Newest modification date of project files (skipping deps/build output).
+/// Stops early once something newer than `after` is found.
+func newestChange(_ project: URL, after: Date) -> Date? {
+    let keys: [URLResourceKey] = [.contentModificationDateKey]
+    guard let e = FileManager.default.enumerator(at: project, includingPropertiesForKeys: keys,
+                                                  options: [.skipsHiddenFiles], errorHandler: { _, _ in true }) else { return nil }
+    var newest = Date.distantPast
+    for case let f as URL in e {
+        if skipInProject.contains(f.lastPathComponent) { e.skipDescendants(); continue }
+        if let d = (try? f.resourceValues(forKeys: Set(keys)))?.contentModificationDate, d > newest {
+            newest = d
+            if newest > after { return newest }
+        }
+    }
+    return newest == .distantPast ? nil : newest
+}
+
+/// Docker via OrbStack or Docker Desktop. Only queried when one of them is already running,
+/// so scanning never starts the Docker VM.
+func dockerItems() -> [CacheItem] {
+    let running = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
+    guard running.contains(where: { $0 == "dev.kdrag0n.MacVirt" || $0 == "com.docker.docker" }),
+          let docker = firstExisting(["/usr/local/bin/docker", "/opt/homebrew/bin/docker", home.path + "/.orbstack/bin/docker"])
+    else { return [] }
+    let (code, outp) = run([docker, "system", "df", "--format", "{{.Type}}|{{.Reclaimable}}"], timeout: 30)
+    guard code == 0 else { return [] }
+    var r: [String: Int64] = [:]
+    for line in outp.split(separator: "\n") {
+        let p = line.split(separator: "|"); if p.count == 2 { r[String(p[0])] = parseSize(String(p[1])) }
+    }
+    let dock = URL(fileURLWithPath: docker)
+    func item(_ key: String, _ name: String, _ detail: String, _ args: [String]?, _ prot: Bool = false) -> CacheItem {
+        CacheItem(id: "docker:" + key, name: name, detail: detail, appPath: nil, url: dock, bytes: r[key] ?? 0,
+                  protected: prot, kind: .command([docker] + (args ?? [])), category: cDocker)
+    }
+    return [
+        item("Images", "Docker unused images", "Images no container uses · pulled again when needed", ["image", "prune", "-af"]),
+        item("Build Cache", "Docker build cache", "Layer cache, next build is slower", ["builder", "prune", "-af"]),
+        item("Containers", "Docker stopped containers", "Stopped containers are removed", ["container", "prune", "-f"]),
+        item("Local Volumes", "Docker unused volumes", "Never cleared here: may hold databases", nil, true),
+    ].filter { $0.bytes > 1_000_000 }
+}
+
+/// Homebrew old versions + downloads, sized with a dry run.
+func brewItem() -> CacheItem? {
+    guard let brew = firstExisting(["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]) else { return nil }
+    let (_, outp) = run([brew, "cleanup", "--prune=all", "--dry-run"], timeout: 120)
+    // "==> This operation would free approximately 77.3MB of disk space."
+    guard let r = outp.range(of: "approximately ") else { return nil }
+    let bytes = parseSize(String(outp[r.upperBound...].prefix { $0 != " " }))
+    guard bytes > 1_000_000 else { return nil }
+    return CacheItem(id: "brew:cleanup", name: "Homebrew cleanup", detail: "Old versions & downloaded installers",
+                     appPath: nil, url: URL(fileURLWithPath: brew), bytes: bytes, protected: false,
+                     kind: .command([brew, "cleanup", "--prune=all"]), category: cDocker)
+}
+
+// MARK: clearing
+
+func clear(_ it: CacheItem) {
+    switch it.kind {
+    case .trash:
+        // Finder empties Trash without needing Full Disk Access (asks for Automation once)
+        NSAppleScript(source: "tell application \"Finder\" to empty trash")?.executeAndReturnError(nil)
+    case .command(let argv):
+        _ = run(argv, timeout: 900)
+    case .wholeDir:
+        if (try? FileManager.default.removeItem(at: it.url)) == nil {
+            makeWritable(it.url); try? FileManager.default.removeItem(at: it.url)
+        }
+    case .folder:
+        clearContents(it.url)
+    }
+}
+
+/// Delete contents, keep the folder itself (apps expect it to exist).
+func clearContents(_ url: URL) {
+    let fm = FileManager.default
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
+    if !isDir.boolValue { try? fm.removeItem(at: url); return }
+    for c in (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? [] {
+        if (try? fm.removeItem(at: c)) == nil {
+            makeWritable(c)          // read-only dirs (e.g. DotSlash-extracted .app) block deletion
+            try? fm.removeItem(at: c) // in-use / SIP-protected files still fail silently
+        }
+    }
+}
+
+/// Add owner write bit to dirs we own so their contents can be removed.
+func makeWritable(_ url: URL) {
+    let fm = FileManager.default
+    func fix(_ p: String) {
+        guard let a = try? fm.attributesOfItem(atPath: p),
+              a[.type] as? FileAttributeType == .typeDirectory,
+              let perm = a[.posixPermissions] as? Int else { return }
+        try? fm.setAttributes([.posixPermissions: perm | 0o700], ofItemAtPath: p)
+    }
+    fix(url.path)
+    // enumerate after fixing the parent, so unreadable children become reachable
+    let e = fm.enumerator(atPath: url.path)
+    while let rel = e?.nextObject() as? String { fix(url.appendingPathComponent(rel).path) }
+}
+
+/// (free, total) bytes of the home volume, same numbers Finder shows.
+func diskStats() -> (Int64, Int64) {
+    let v = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
+    return (v?.volumeAvailableCapacityForImportantUsage ?? 0, Int64(v?.volumeTotalCapacity ?? 0))
+}
+
+func fmt(_ b: Int64) -> String { ByteCountFormatter.string(fromByteCount: b, countStyle: .file) }
