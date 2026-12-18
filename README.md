@@ -105,7 +105,7 @@ shasum -a 256 -c KS-Cache-Cleaner-<version>.dmg.sha256
 ```sh
 ./build.sh   # build universal app ไปที่ ~/Applications แล้วเปิดแอป
 ./dmg.sh     # สร้าง dist/KS-Cache-Cleaner-<VERSION>.dmg พร้อม .sha256
-swiftc tests/version_check.swift -o /tmp/vc && /tmp/vc   # เทสต์การเทียบเลขเวอร์ชัน
+./tests/run.sh   # รันเทสต์ทั้งหมดใน tests/
 ```
 
 <details>

@@ -1,4 +1,4 @@
-// Self-check for update version compare. Run: swiftc tests/version_check.swift -o /tmp/vc && /tmp/vc
+// Self-check for update version compare. Run all tests: ./tests/run.sh
 // (copy of isNewer from Prefs.swift; keep in sync)
 import Foundation
 func isNewer(_ tag: String, than cur: String) -> Bool {
