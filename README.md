@@ -42,6 +42,16 @@
 
 ## 📥 ติดตั้ง
 
+**ทางที่ 1: Homebrew**
+
+```sh
+brew install --cask ks-arm/tap/ks-cache-cleaner
+```
+
+อัปเดตด้วย `brew upgrade --cask ks-cache-cleaner` (ครั้งแรกที่เปิดต้องกด Open Anyway เหมือนกัน ดูด้านล่าง)
+
+**ทางที่ 2: DMG**
+
 1. โหลด `KS-Cache-Cleaner-<version>.dmg` จากหน้า [Releases](https://github.com/ks-arm/ks-cache-cleaner/releases/latest)
 2. เปิด DMG แล้วลาก **KS Cache Cleaner** ไปไว้ใน **Applications**
 3. เปิดแอป ไอคอนจะขึ้นที่ menu bar ด้านบนขวา
