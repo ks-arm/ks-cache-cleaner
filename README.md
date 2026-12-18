@@ -14,7 +14,7 @@
 
 ## ติดตั้ง
 
-1. โหลด `KS Cache Cleaner <version>.dmg` จากหน้า [Releases](../../releases)
+1. โหลด `KS-Cache-Cleaner-<version>.dmg` จากหน้า [Releases](../../releases)
 2. เปิด DMG แล้วลาก **KS Cache Cleaner** ไปไว้ใน Applications
 3. แอปยังไม่ได้ notarize กับ Apple ครั้งแรกจะขึ้นว่า "Not Opened" ให้ทำอย่างใดอย่างหนึ่ง:
    - System Settings → Privacy & Security → กด **Open Anyway**
@@ -26,7 +26,7 @@
 ตรวจว่าไฟล์ไม่เสีย:
 
 ```sh
-shasum -a 256 -c "KS Cache Cleaner 1.1.dmg.sha256"
+shasum -a 256 -c KS-Cache-Cleaner-1.1.dmg.sha256
 ```
 
 ## ความปลอดภัยของข้อมูล
@@ -43,7 +43,7 @@ shasum -a 256 -c "KS Cache Cleaner 1.1.dmg.sha256"
 
 ```sh
 ./build.sh   # build universal app ไปที่ ~/Applications, ตั้งเปิดตอน login, แล้วเปิดแอป
-./dmg.sh     # สร้าง dist/KS Cache Cleaner <VERSION>.dmg พร้อม .sha256
+./dmg.sh     # สร้าง dist/KS-Cache-Cleaner-<VERSION>.dmg พร้อม .sha256
 ```
 
 เลขเวอร์ชันอยู่ในไฟล์ `VERSION`
