@@ -14,6 +14,12 @@
 
 [**ดาวน์โหลดเวอร์ชันล่าสุด**](https://github.com/ks-arm/ks-cache-cleaner/releases/latest)
 
+<br><br>
+
+<img src="docs/panel.png" width="400" alt="Menu bar panel: disk usage and cache size per app, grouped by category">
+&nbsp;
+<img src="docs/settings.png" width="440" alt="Settings window: History tab with total space freed">
+
 </div>
 
 ---
