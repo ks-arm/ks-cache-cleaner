@@ -6,6 +6,7 @@ enum Kind {
     case trash                  // empty via Finder
     case wholeDir               // delete the folder itself (node_modules)
     case command([String])      // run argv (docker / brew)
+    case snapshots([String])    // Time Machine local snapshot dates; own button only, never bulk/auto
 }
 
 struct CacheItem: Identifiable {
@@ -110,12 +111,12 @@ func category(_ it: CacheItem) -> String {
     return "Apps"
 }
 
-/// Included in "Clear all" / group Clear: safe to re-download. Trash, Archives, Docker and
-/// old projects need an explicit click (data you may still want).
+/// Included in "Clear all" / group Clear: safe to re-download. Trash, Archives, Docker,
+/// old projects and Time Machine snapshots need an explicit click (data you may still want).
 func isBulk(_ it: CacheItem) -> Bool {
     if it.protected || it.bytes == 0 { return false }
     switch it.kind {
-    case .trash, .wholeDir: return false
+    case .trash, .wholeDir, .snapshots: return false
     case .command(let a): return a.first?.hasSuffix("brew") == true
     case .folder: return it.url.lastPathComponent != "Archives"
     }
@@ -221,6 +222,7 @@ func scan(_ o: ScanOpts) -> [CacheItem] {
                               appPath: "/System/Library/CoreServices/Finder.app", url: trashURL, bytes: tb,
                               protected: false, kind: .trash), at: 0)
     }
+    if let s = snapshotItem() { list.append(s) }   // after the size filter: bytes is -1
     return list
 }
 
@@ -323,6 +325,26 @@ func brewItem() -> CacheItem? {
                      kind: .command([brew, "cleanup", "--prune=all"]), category: cDocker)
 }
 
+/// "com.apple.TimeMachine.2026-12-18-225643.local" lines -> ["2026-12-18-225643"].
+/// The strict pattern also validates what we pass to tmutil.
+let snapshotDate = try! Regex(#"\d{4}-\d{2}-\d{2}-\d{6}"#)
+func snapshotDates(_ out: String) -> [String] {
+    out.split(separator: "\n").compactMap { l in
+        l.firstMatch(of: snapshotDate).map { String(l[$0.range]) }
+    }
+}
+
+/// Time Machine local snapshots of the startup disk. Size unknown (tmutil reports none).
+func snapshotItem() -> CacheItem? {
+    let (code, out) = run(["/usr/bin/tmutil", "listlocalsnapshots", "/"], timeout: 30)
+    let dates = snapshotDates(out)
+    guard code == 0, !dates.isEmpty else { return nil }
+    return CacheItem(id: "tm:snapshots", name: "Time Machine local snapshots",
+                     detail: "\(dates.count) on this Mac · backups on other disks are not touched",
+                     appPath: nil, url: URL(fileURLWithPath: "/"), bytes: -1, protected: false,
+                     kind: .snapshots(dates), category: "macOS system")
+}
+
 // MARK: clearing
 
 func clear(_ it: CacheItem) {
@@ -332,6 +354,9 @@ func clear(_ it: CacheItem) {
         NSAppleScript(source: "tell application \"Finder\" to empty trash")?.executeAndReturnError(nil)
     case .command(let argv):
         _ = run(argv, timeout: 900)
+    case .snapshots(let dates):
+        // one by one: a busy snapshot (backup running) fails alone, the rest still go
+        for d in dates { _ = run(["/usr/bin/tmutil", "deletelocalsnapshots", d], timeout: 300) }
     case .wholeDir:
         if (try? FileManager.default.removeItem(at: it.url)) == nil {
             makeWritable(it.url); try? FileManager.default.removeItem(at: it.url)

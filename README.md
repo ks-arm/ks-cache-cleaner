@@ -16,9 +16,9 @@
 
 <br><br>
 
-<img src="docs/panel.png" width="400" alt="Menu bar panel: disk usage and cache size per app, grouped by category">
+<img src="docs/panel.png" width="400" valign="top" alt="Menu bar panel: disk usage and cache size per app, grouped by category">
 &nbsp;
-<img src="docs/settings.png" width="440" alt="Settings window: History tab with total space freed">
+<img src="docs/settings.png" width="440" valign="top" alt="Settings window: Auto-clean schedule and what to clear">
 
 </div>
 
@@ -32,6 +32,7 @@
 | 🗂️ | **แยกตามหมวด** | Browsers, Apps, Developer tools, Xcode & Simulator, Docker & Homebrew และอื่นๆ พร้อมไอคอนแอป |
 | 📦 | **`node_modules` ของโปรเจกต์เก่า** | หาโปรเจกต์ที่ไม่ได้แตะนาน (ตั้งจำนวนวันได้) เปิด/ปิดการสแกนได้ |
 | 🐳 | **Docker และ Homebrew** | ลบ image ที่ไม่ใช้, build cache, container ที่หยุดแล้ว และ `brew cleanup` |
+| 🕰️ | **Time Machine local snapshots** | ดูจำนวน snapshot บนเครื่อง กด Delete เองเท่านั้น (ไม่อยู่ใน Clear all/ล้างอัตโนมัติ) ไม่แตะ backup บนดิสก์อื่น |
 | 🗑️ | **เทถังขยะ** | ผ่าน Finder ไม่ต้องให้สิทธิ์ Full Disk Access |
 | ⏰ | **ล้างอัตโนมัติ** | ทุกวัน, ทุกสัปดาห์ หรือเมื่อ disk ใกล้เต็ม เลือกได้ว่าล้างอะไรบ้าง |
 | 🕘 | **ประวัติ** | ดูว่าเคลียร์อะไรไป ได้พื้นที่คืนเท่าไหร่ |
@@ -78,6 +79,7 @@ shasum -a 256 -c KS-Cache-Cleaner-<version>.dmg.sha256
 | `node_modules` ของโปรเจกต์เก่า | — | ✓ |
 | Docker image, build cache, container ที่หยุดแล้ว | — | ✓ |
 | Xcode Archives | — | ✓ |
+| Time Machine local snapshots (บนเครื่องนี้เท่านั้น) | — | ✓ |
 | Docker volume (อาจมีฐานข้อมูล) | — | — |
 | แอปที่ชื่อตรงกับคำในช่อง **Locked** | — | — |
 

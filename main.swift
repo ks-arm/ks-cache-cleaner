@@ -96,8 +96,8 @@ struct CacheGroup: Identifiable {
         Task.detached {
             var trashFreed: Int64 = 0
             for it in sel {
-                if case .trash = it.kind, it.bytes < 0 {
-                    // size unknown without Full Disk Access: measure free space around the empty
+                if it.bytes < 0 {
+                    // size unknown (Trash without Full Disk Access, TM snapshots): measure free space around it
                     let before = diskStats().0; clear(it); trashFreed = max(0, diskStats().0 - before)
                 } else { clear(it) }
             }
@@ -158,7 +158,7 @@ struct CacheGroup: Identifiable {
                 case .folder: return c && isBulk(it)
                 case .wholeDir: return n
                 case .command: return it.id.hasPrefix("brew:") ? b : d
-                case .trash: return false   // never empty Trash automatically
+                case .trash, .snapshots: return false   // never automatic
                 }
             }
             await MainActor.run {
@@ -215,12 +215,12 @@ struct Panel: View {
                 .buttonStyle(.link)
             }
             if let last = m.history.last {
-                Text("Freed so far: \(fmt(m.freedTotal)) · last \(last.date.formatted(.relative(presentation: .named)))")
+                Text("Freed so far: \(fmt(m.freedTotal)) · last \(last.date.formatted(.relative(presentation: .named).locale(Locale(identifier: "en"))))")
                     .font(.caption).foregroundStyle(.secondary)
             }
             // inline confirm: a modal .alert steals focus and closes the menu bar panel
             if m.confirm {
-                Text("Clear all caches (\(fmt(m.clearable)))? Apps re-download what they need. Trash, Docker, old projects, Xcode Archives and locked items are skipped.")
+                Text("Clear all caches (\(fmt(m.clearable)))? Apps re-download what they need. Trash, Docker, old projects, Xcode Archives, Time Machine snapshots and locked items are skipped.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Cancel") { m.confirm = false }
@@ -267,9 +267,15 @@ struct GroupHeader: View {
 struct Row: View {
     @ObservedObject var m: Model
     let it: CacheItem
-    var isFolder: Bool { if case .command = it.kind { return false }; return true }
+    var isFolder: Bool {
+        switch it.kind { case .command, .snapshots: return false; default: return true }
+    }
     var button: String {
-        switch it.kind { case .trash: return "Empty"; case .wholeDir: return "Delete"; default: return "Clear" }
+        switch it.kind {
+        case .trash: return "Empty"
+        case .wholeDir, .snapshots: return "Delete"
+        case .folder, .command: return "Clear"
+        }
     }
     var body: some View {
         HStack {
@@ -277,7 +283,8 @@ struct Row: View {
                 if let p = it.appPath {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: p)).resizable()
                 } else {
-                    Image(systemName: it.detail.hasPrefix("macOS") ? "gearshape" : isFolder ? "folder" : "terminal")
+                    Image(systemName: { if case .snapshots = it.kind { return "clock.arrow.circlepath" }
+                        return it.detail.hasPrefix("macOS") ? "gearshape" : isFolder ? "folder" : "terminal" }())
                         .foregroundStyle(.secondary)
                 }
             }
@@ -421,7 +428,7 @@ struct SettingsView: View {
                 Toggle("Homebrew cleanup", isOn: $p.autoBrew)
                 Toggle("Docker unused images, build cache, stopped containers", isOn: $p.autoDocker)
                 Toggle("node_modules of old projects", isOn: $p.autoNode)
-                Text("Trash, Xcode Archives, Docker volumes and locked items are never auto-cleared.")
+                Text("Trash, Xcode Archives, Docker volumes, Time Machine snapshots and locked items are never auto-cleared.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
