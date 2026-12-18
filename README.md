@@ -10,6 +10,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/ks-arm/ks-cache-cleaner/release.yml?label=build)](https://github.com/ks-arm/ks-cache-cleaner/actions/workflows/release.yml)
 [![Downloads](https://img.shields.io/github/downloads/ks-arm/ks-cache-cleaner/total)](https://github.com/ks-arm/ks-cache-cleaner/releases)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
+[![License: MIT](https://img.shields.io/github/license/ks-arm/ks-cache-cleaner)](LICENSE)
 ![Apple Silicon | Intel](https://img.shields.io/badge/Apple%20Silicon%20%7C%20Intel-universal-blue)
 
 [**ดาวน์โหลดเวอร์ชันล่าสุด**](https://github.com/ks-arm/ks-cache-cleaner/releases/latest)
@@ -126,3 +127,7 @@ echo 1.3 > VERSION && git commit -am 'Release 1.3' && git tag v1.3 && git push &
 flowchart LR
   A[push tag] --> B[เช็ก tag ตรงกับ VERSION] --> C[เทสต์] --> D[build universal] --> E[ตรวจ binary และลายเซ็น] --> F[สร้าง DMG] --> G[GitHub Release]
 ```
+
+## 📄 License
+
+[MIT](LICENSE) ใช้ แก้ไข และแจกจ่ายต่อได้ฟรี ทั้งงานส่วนตัวและงานเชิงพาณิชย์ ขอแค่คงข้อความลิขสิทธิ์ไว้
