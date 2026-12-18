@@ -5,12 +5,6 @@ import AppKit
 import Combine
 import UserNotifications
 
-struct CacheGroup: Identifiable {
-    let id: String
-    let items: [CacheItem]
-    var bytes: Int64 { items.reduce(0) { $0 + max(0, $1.bytes) } }
-}
-
 @MainActor final class Model: ObservableObject {
     let p = Prefs()
     @Published var items: [CacheItem] = []      // fast scan
@@ -37,7 +31,10 @@ struct CacheGroup: Identifiable {
     var freedTotal: Int64 { history.reduce(0) { $0 + $1.bytes } }
     var groups: [CacheGroup] {
         let d = Dictionary(grouping: all, by: category)
-        return categoryOrder.compactMap { c in d[c].map { CacheGroup(id: c, items: $0) } }
+        // biggest group first so the top of the panel shows what eats the most disk;
+        // ties and empty/unknown groups (Trash at 0) fall back to the fixed order (UI spec item 3)
+        return categoryOrder.compactMap { c in d[c].map { CacheGroup(id: c, items: $0.sorted(by: itemsBySizeDesc)) } }
+            .sorted(by: groupsBySize)
     }
 
     init() {
@@ -152,15 +149,7 @@ struct CacheGroup: Identifiable {
         busy = true
         Task.detached {
             let cand = scan(o) + ((b || d || n) ? scanExtras(o) : [])
-            let sel = cand.filter { it in
-                if it.protected { return false }
-                switch it.kind {
-                case .folder: return c && isBulk(it)
-                case .wholeDir: return n
-                case .command: return it.id.hasPrefix("brew:") ? b : d
-                case .trash, .snapshots: return false   // never automatic
-                }
-            }
+            let sel = autoCleanSelected(cand, caches: c, brew: b, docker: d, node: n)
             await MainActor.run {
                 self.busy = false
                 if sel.isEmpty { self.notify("Auto-clean: nothing to clear", "Disk is already clean.") }
@@ -178,11 +167,8 @@ struct Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                VStack(alignment: .leading) {
-                    Text("Used \(m.usedPct)% · Free \(fmt(m.free)) of \(fmt(m.total))").font(.headline)
-                        .foregroundStyle(m.warn ? .red : .primary)
-                    Text("Clearable: \(fmt(m.clearable))").font(.caption).foregroundStyle(.secondary)
-                }
+                Text("Used \(m.usedPct)% · Free \(fmt(m.free)) of \(fmt(m.total))").font(.headline)
+                    .foregroundStyle(m.warn ? .red : .primary)
                 Spacer()
                 if m.busy || m.scanningExtras { ProgressView().controlSize(.small) }
                 Button { m.refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }.disabled(m.busy)
@@ -205,6 +191,7 @@ struct Panel: View {
                             .padding(.top, 8)
                     }
                 }
+                .padding(.bottom, 6)   // last row must not touch the Divider (UI spec item 2)
             }
             .frame(height: 440)
             Divider()
@@ -253,6 +240,7 @@ struct GroupHeader: View {
             Text("\(g.items.count)").font(.caption).foregroundStyle(.secondary)
             Spacer()
             Text(fmt(g.bytes)).font(.subheadline.bold()).monospacedDigit()
+                .frame(width: 72, alignment: .trailing)   // size column lines up with the rows (UI spec item 5)
             if gb.count > 1 {
                 Button("Clear") { m.perform(gb) }.controlSize(.small).frame(width: 56).disabled(m.busy)
             } else {
@@ -292,11 +280,15 @@ struct Row: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(it.name).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(it.protected ? .secondary : .primary)
-                Text(it.detail + (isFolder ? " · " + it.id.replacingOccurrences(of: home.path, with: "~") : ""))
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                // one short line, tail truncation; the full path is on hover via .help below
+                Text(it.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
             Spacer()
-            Text(it.bytes < 0 ? "—" : fmt(it.bytes)).monospacedDigit().foregroundStyle(.secondary)
+            // size is the primary data: primary color, semibold ≥ 1 GB; "—" and locked rows stay muted
+            Text(it.bytes < 0 ? "—" : fmt(it.bytes)).monospacedDigit()
+                .frame(width: 72, alignment: .trailing)
+                .foregroundStyle(it.bytes < 0 || it.protected ? Color.secondary : Color.primary)
+                .fontWeight(it.bytes >= 1_000_000_000 ? .semibold : .regular)
             if it.protected {
                 Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 56)
             } else {

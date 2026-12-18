@@ -79,6 +79,24 @@ let known: [String: (String, String, String?)] = [
 
 // MARK: categories
 
+struct CacheGroup: Identifiable {
+    let id: String
+    let items: [CacheItem]
+    var bytes: Int64 { items.reduce(0) { $0 + max(0, $1.bytes) } }
+}
+
+/// Items biggest first; unknown size ("—") goes last so it never hides a big item.
+func itemsBySizeDesc(_ a: CacheItem, _ b: CacheItem) -> Bool {
+    if a.bytes < 0 || b.bytes < 0 { return a.bytes >= 0 && b.bytes < 0 }
+    return a.bytes > b.bytes
+}
+
+/// Groups biggest first; ties and empty/unknown groups keep the fixed category order.
+func groupsBySize(_ a: CacheGroup, _ b: CacheGroup) -> Bool {
+    if a.bytes == b.bytes { return categoryOrder.firstIndex(of: a.id)! < categoryOrder.firstIndex(of: b.id)! }
+    return a.bytes > b.bytes
+}
+
 let cOld = "Old projects (node_modules)", cDocker = "Docker & Homebrew"
 let categoryOrder = ["Trash", "Browsers", "Apps", "App updates", "Developer tools", cDocker, cOld, "Xcode & Simulator",
                      "macOS system", "Leftovers (app removed)", "Other", "Locked (in use)"]
@@ -119,6 +137,21 @@ func isBulk(_ it: CacheItem) -> Bool {
     case .trash, .wholeDir, .snapshots: return false
     case .command(let a): return a.first?.hasSuffix("brew") == true
     case .folder: return it.url.lastPathComponent != "Archives"
+    }
+}
+
+/// What auto-clean may clear given the user's toggles. Same rules as the panel buttons:
+/// Trash, Time Machine snapshots and protected items are never included, no matter
+/// which toggles are on. Lives here (not in the UI file) so tests compile the real logic.
+func autoCleanSelected(_ cand: [CacheItem], caches: Bool, brew: Bool, docker: Bool, node: Bool) -> [CacheItem] {
+    cand.filter { it in
+        if it.protected { return false }
+        switch it.kind {
+        case .folder: return caches && isBulk(it)
+        case .wholeDir: return node
+        case .command: return it.id.hasPrefix("brew:") ? brew : docker
+        case .trash, .snapshots: return false   // never automatic
+        }
     }
 }
 
@@ -305,7 +338,7 @@ func dockerItems() -> [CacheItem] {
                   protected: prot, kind: .command([docker] + (args ?? [])), category: cDocker)
     }
     return [
-        item("Images", "Docker unused images", "Images no container uses · pulled again when needed", ["image", "prune", "-af"]),
+        item("Images", "Docker unused images", "Unused images, pulled again when needed", ["image", "prune", "-af"]),
         item("Build Cache", "Docker build cache", "Layer cache, next build is slower", ["builder", "prune", "-af"]),
         item("Containers", "Docker stopped containers", "Stopped containers are removed", ["container", "prune", "-f"]),
         item("Local Volumes", "Docker unused volumes", "Never cleared here: may hold databases", nil, true),
@@ -340,7 +373,7 @@ func snapshotItem() -> CacheItem? {
     let dates = snapshotDates(out)
     guard code == 0, !dates.isEmpty else { return nil }
     return CacheItem(id: "tm:snapshots", name: "Time Machine local snapshots",
-                     detail: "\(dates.count) on this Mac · backups on other disks are not touched",
+                     detail: "\(dates.count) on this Mac · other disks are not touched",
                      appPath: nil, url: URL(fileURLWithPath: "/"), bytes: -1, protected: false,
                      kind: .snapshots(dates), category: "macOS system")
 }
@@ -401,4 +434,7 @@ func diskStats() -> (Int64, Int64) {
     return (v?.volumeAvailableCapacityForImportantUsage ?? 0, Int64(v?.volumeTotalCapacity ?? 0))
 }
 
-func fmt(_ b: Int64) -> String { ByteCountFormatter.string(fromByteCount: b, countStyle: .file) }
+func fmt(_ b: Int64) -> String {
+    guard b != 0 else { return "0 KB" }   // ByteCountFormatter prints "Zero KB"; keep one wording app-wide
+    return ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
+}
