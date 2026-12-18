@@ -12,6 +12,6 @@ mkdir -p dist
 rm -f "$DMG"
 hdiutil create -volname "KS Cache Cleaner" -srcfolder "$STAGE" -format UDZO -ov "$DMG" >/dev/null
 hdiutil verify "$DMG" >/dev/null 2>&1
-shasum -a 256 "$DMG" > "$DMG.sha256"
+(cd dist && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")   # bare name so -c works after download
 rm -rf "$STAGE"
 echo "OK: $(pwd)/$DMG"
