@@ -2,7 +2,7 @@
 # Package ~/Applications/KS Cache Cleaner.app into "dist/KS-Cache-Cleaner-<version>.dmg" (run ./build.sh first).
 set -e
 cd "$(dirname "$0")"
-APP="$HOME/Applications/KS Cache Cleaner.app"
+APP="${APP:-$HOME/Applications/KS Cache Cleaner.app}"
 DMG="dist/KS-Cache-Cleaner-$(cat VERSION).dmg"   # no spaces: GitHub renames them
 [ -d "$APP" ] || { echo "Run ./build.sh first"; exit 1; }
 STAGE=$(mktemp -d)

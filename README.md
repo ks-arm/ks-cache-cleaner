@@ -9,6 +9,9 @@
 - เทถังขยะ
 - ประวัติการเคลียร์ และล้างอัตโนมัติ (ทุกวัน / ทุกสัปดาห์ / เมื่อ disk ใกล้เต็ม)
 - แจ้งเตือนเมื่อ disk ใกล้เต็ม
+- เปิดอัตโนมัติตอน login (ปิดได้ใน Settings → General)
+- เช็กเวอร์ชันใหม่จาก GitHub Releases วันละครั้ง
+- เปิด/ปิดการสแกน `node_modules` ได้ (Settings → Old projects)
 
 รองรับ Apple Silicon และ Intel, macOS 14 ขึ้นไป
 
@@ -44,6 +47,14 @@ shasum -a 256 -c KS-Cache-Cleaner-1.1.dmg.sha256
 ```sh
 ./build.sh   # build universal app ไปที่ ~/Applications, ตั้งเปิดตอน login, แล้วเปิดแอป
 ./dmg.sh     # สร้าง dist/KS-Cache-Cleaner-<VERSION>.dmg พร้อม .sha256
+```
+
+## ออกเวอร์ชันใหม่
+
+แก้เลขใน `VERSION` แล้ว push tag ที่ตรงกัน GitHub Actions จะ build, ตรวจ และขึ้น Release ให้เอง
+
+```sh
+echo 1.3 > VERSION && git commit -am 'Release 1.3' && git tag v1.3 && git push --follow-tags
 ```
 
 เลขเวอร์ชันอยู่ในไฟล์ `VERSION`

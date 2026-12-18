@@ -1,5 +1,6 @@
 // Settings (UserDefaults) and cleaning history (JSON file).
 import Foundation
+import ServiceManagement
 
 let ud = UserDefaults.standard
 
@@ -9,6 +10,8 @@ let ud = UserDefaults.standard
     @Published var lockedText: String { didSet { ud.set(lockedText, forKey: "locked") } }
     @Published var nodeRoots: [String] { didSet { ud.set(nodeRoots, forKey: "nodeRoots") } }
     @Published var nodeAgeDays: Int { didSet { ud.set(nodeAgeDays, forKey: "nodeAgeDays") } }
+    @Published var scanNode: Bool { didSet { ud.set(scanNode, forKey: "scanNode") } }
+    @Published var checkUpdates: Bool { didSet { ud.set(checkUpdates, forKey: "checkUpdates") } }
     // auto-clean
     @Published var autoMode: String { didSet { ud.set(autoMode, forKey: "autoMode") } }   // off / daily / weekly
     @Published var autoWhenFull: Bool { didSet { ud.set(autoWhenFull, forKey: "autoWhenFull") } }
@@ -24,6 +27,8 @@ let ud = UserDefaults.standard
         lockedText = ud.string(forKey: "locked") ?? "openbot, claude, anthropic"
         nodeRoots = ud.stringArray(forKey: "nodeRoots") ?? [home.path]
         nodeAgeDays = ud.object(forKey: "nodeAgeDays") as? Int ?? 30
+        scanNode = ud.object(forKey: "scanNode") as? Bool ?? true
+        checkUpdates = ud.object(forKey: "checkUpdates") as? Bool ?? true
         autoMode = ud.string(forKey: "autoMode") ?? "off"
         autoWhenFull = ud.object(forKey: "autoWhenFull") as? Bool ?? false
         autoCaches = ud.object(forKey: "autoCaches") as? Bool ?? true
@@ -35,9 +40,50 @@ let ud = UserDefaults.standard
 
     var opts: ScanOpts {
         ScanOpts(locked: lockedText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() },
-                 nodeRoots: nodeRoots, nodeAgeDays: nodeAgeDays)
+                 nodeRoots: scanNode ? nodeRoots : [], nodeAgeDays: nodeAgeDays)
     }
     var autoInterval: TimeInterval? { autoMode == "daily" ? 86400 : autoMode == "weekly" ? 7 * 86400 : nil }
+}
+
+// MARK: launch at login (works for DMG installs too, unlike the old LaunchAgent)
+
+enum LoginItem {
+    static var on: Bool { SMAppService.mainApp.status == .enabled }
+    static func set(_ v: Bool) {
+        do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+        catch { NSLog("LoginItem: \(error)") }
+    }
+    /// Turn on once on first launch; after that the user's choice sticks.
+    static func firstRun() {
+        guard !ud.bool(forKey: "loginInit") else { return }
+        ud.set(true, forKey: "loginInit")
+        set(true)
+    }
+}
+
+// MARK: update check (GitHub latest release)
+
+let releasesAPI = URL(string: "https://api.github.com/repos/ks-arm/ks-cache-cleaner/releases/latest")!
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+
+struct Release: Decodable { let tag_name: String; let html_url: String }
+
+/// "v1.10" > "1.9": numeric compare, leading "v" ignored.
+func isNewer(_ tag: String, than cur: String) -> Bool {
+    let t = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+    return t.compare(cur, options: .numeric) == .orderedDescending
+}
+
+/// nil = up to date; throws on network/HTTP error (private repo answers 404).
+func latestRelease() async throws -> Release? {
+    var req = URLRequest(url: releasesAPI, timeoutInterval: 15)
+    req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    let (d, r) = try await URLSession.shared.data(for: req)
+    guard (r as? HTTPURLResponse)?.statusCode == 200 else {
+        throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "HTTP \((r as? HTTPURLResponse)?.statusCode ?? 0)"])
+    }
+    let rel = try JSONDecoder().decode(Release.self, from: d)
+    return isNewer(rel.tag_name, than: appVersion) ? rel : nil
 }
 
 struct HistoryEntry: Codable, Identifiable {

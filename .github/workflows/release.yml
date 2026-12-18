@@ -1,0 +1,51 @@
+name: Build DMG
+
+on:
+  push:
+    tags: ["v*"]        # tag v1.2 -> build and publish GitHub Release
+  workflow_dispatch:    # manual run -> build, upload DMG as workflow artifact only
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches VERSION
+        if: github.ref_type == 'tag'
+        run: test "${GITHUB_REF_NAME#v}" = "$(cat VERSION)" || { echo "Tag $GITHUB_REF_NAME != VERSION $(cat VERSION)"; exit 1; }
+
+      - name: Tests
+        run: swiftc tests/version_check.swift -o /tmp/vc && /tmp/vc
+
+      - name: Build app
+        env: { CI: "1", APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
+        run: ./build.sh
+
+      - name: Verify binary
+        env: { APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
+        run: |
+          BIN="$APP/Contents/MacOS/CacheCleaner"
+          lipo -archs "$BIN" | grep -q "x86_64 arm64"
+          for a in arm64 x86_64; do vtool -arch $a -show-build "$BIN" | grep -q "minos 14.0"; done
+          codesign -v --verbose=2 "$APP"
+
+      - name: Build DMG
+        env: { APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
+        run: ./dmg.sh && (cd dist && shasum -a 256 -c *.sha256)
+
+      - uses: actions/upload-artifact@v4
+        with: { name: dmg, path: dist/* }
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "KS Cache Cleaner ${GITHUB_REF_NAME#v}" --generate-notes
+          fi

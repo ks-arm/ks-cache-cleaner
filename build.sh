@@ -1,8 +1,8 @@
 #!/bin/sh
-# Build KS Cache Cleaner.app into ~/Applications and launch it.
+# Build KS Cache Cleaner.app into ~/Applications (or $APP) and launch it. CI=1: build only.
 set -e
 cd "$(dirname "$0")"
-APP="$HOME/Applications/KS Cache Cleaner.app"
+APP="${APP:-$HOME/Applications/KS Cache Cleaner.app}"
 VERSION=$(cat VERSION)
 mkdir -p "$APP/Contents/MacOS"
 # universal binary, runs on macOS 14+ (Apple Silicon + Intel)
@@ -31,20 +31,11 @@ EOF
 codesign --force -s - "$APP"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-# Start at login (LaunchAgent; remove the plist to disable)
-AGENT="$HOME/Library/LaunchAgents/local.cachecleaner.plist"
-mkdir -p "$(dirname "$AGENT")"
-cat > "$AGENT" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>local.cachecleaner</string>
-  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>$APP</string></array>
-  <key>RunAtLoad</key><true/>
-</dict></plist>
-EOF
-plutil -lint "$AGENT" >/dev/null
+# Open-at-login is now SMAppService inside the app; remove the old LaunchAgent so it doesn't start twice.
+OLD="$HOME/Library/LaunchAgents/local.cachecleaner.plist"
+[ -f "$OLD" ] && { launchctl bootout "gui/$(id -u)/local.cachecleaner" 2>/dev/null || true; rm -f "$OLD"; }
 
+[ -n "$CI" ] && { echo "OK: $APP"; exit 0; }   # CI: build only
 pkill -x CacheCleaner || true
 open "$APP"
 echo "OK: $APP"

@@ -21,6 +21,10 @@ struct CacheGroup: Identifiable {
     @Published var scanningExtras = false
     @Published var confirm = false
     @Published var history: [HistoryEntry] = loadHistory()
+    @Published var update: Release?
+    @Published var updateMsg = ""
+    @Published var loginOn = LoginItem.on
+    var lastUpdateCheck = Date.distantPast
     var notified = false
     var extrasAt = Date.distantPast    // slow scan is reused for 10 min
     var subs: Set<AnyCancellable> = []
@@ -40,13 +44,15 @@ struct CacheGroup: Identifiable {
         p.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subs)
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         updateDisk()
+        LoginItem.firstRun(); loginOn = LoginItem.on
+        checkUpdate()
         // keep the menu bar % fresh while the panel is closed
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             Task { @MainActor in self.updateDisk() }
         }
         // ponytail: 15-min poll for auto-clean; launchd calendar jobs if exact times ever matter
         Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { _ in
-            Task { @MainActor in self.checkAuto() }
+            Task { @MainActor in self.checkAuto(); self.checkUpdate() }
         }
     }
 
@@ -113,6 +119,21 @@ struct CacheGroup: Identifiable {
         history.append(HistoryEntry(date: Date(), bytes: freed, auto: auto, what: what))
         saveHistory(history)
         if auto { notify("Auto-clean freed \(fmt(freed))", what) }
+    }
+
+    func setLogin(_ v: Bool) { LoginItem.set(v); loginOn = LoginItem.on }
+
+    /// Auto check at most once a day; manual = "Check now" button.
+    func checkUpdate(manual: Bool = false) {
+        guard manual || (p.checkUpdates && Date().timeIntervalSince(lastUpdateCheck) > 86400) else { return }
+        lastUpdateCheck = Date()
+        updateMsg = "Checking…"
+        Task {
+            do {
+                update = try await latestRelease()
+                updateMsg = update.map { "Version \($0.tag_name) is available." } ?? "You have the latest version (\(appVersion))."
+            } catch { updateMsg = "Could not check: \(error.localizedDescription)" }
+        }
     }
 
     func clearHistory() { history = []; saveHistory(history) }
@@ -187,6 +208,12 @@ struct Panel: View {
             }
             .frame(height: 440)
             Divider()
+            if let u = m.update {
+                Button { NSWorkspace.shared.open(URL(string: u.html_url)!) } label: {
+                    Label("Update \(u.tag_name) available. Download", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.link)
+            }
             if let last = m.history.last {
                 Text("Freed so far: \(fmt(m.freedTotal)) · last \(last.date.formatted(.relative(presentation: .named)))")
                     .font(.caption).foregroundStyle(.secondary)
@@ -321,6 +348,17 @@ struct SettingsView: View {
                 }
                 Toggle("Show notifications", isOn: $p.notify)
             }
+            Section("App") {
+                Toggle("Open at login", isOn: Binding(get: { m.loginOn }, set: { m.setLogin($0) }))
+                Toggle("Check for updates daily", isOn: $p.checkUpdates)
+                HStack {
+                    Text("Version \(appVersion)").foregroundStyle(.secondary)
+                    if !m.updateMsg.isEmpty { Text("· " + m.updateMsg).font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                    if let u = m.update { Button("Download") { NSWorkspace.shared.open(URL(string: u.html_url)!) } }
+                    Button("Check now") { m.checkUpdate(manual: true) }
+                }
+            }
             Section("Locked (never cleared)") {
                 TextField("Folder names containing", text: $p.lockedText)
                 Text("Comma-separated. Any cache folder whose name contains one of these words is locked.")
@@ -332,6 +370,15 @@ struct SettingsView: View {
 
     var projects: some View {
         Form {
+            Section {
+                Toggle("Scan for node_modules of old projects", isOn: Binding(get: { p.scanNode }, set: { v in
+                    p.scanNode = v
+                    if !v { m.extras.removeAll { if case .wholeDir = $0.kind { return true }; return false } }
+                    m.extrasAt = .distantPast     // next panel open rescans with the new setting
+                }))
+                Text("Off: skips the slow folder walk and hides the Old projects group.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Folders to scan for node_modules") {
                 ForEach(p.nodeRoots, id: \.self) { r in
                     HStack {
@@ -349,11 +396,13 @@ struct SettingsView: View {
                     }
                 }
             }
+            .disabled(!p.scanNode)
             Section("Age") {
                 Stepper("Project untouched for \(p.nodeAgeDays) days", value: $p.nodeAgeDays, in: 7...365, step: 7)
                 Text("Only node_modules of projects with no file changes for this long are listed. Run npm install to bring one back.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            .disabled(!p.scanNode)
         }
         .formStyle(.grouped)
     }
