@@ -269,6 +269,9 @@ struct GroupHeader: View {
             .accessibilityValue(m.isOpen(g.id) ? "expanded" : "collapsed")
             .accessibilityAddTraits(.isButton)   // VoiceOver: header is pressable (AXPress)
             .accessibilityAddTraits(.isHeader)
+            // element(children: .ignore) strips the inner Button's action, so the
+            // pressable action must be re-exposed for VoiceOver (VO+Space)
+            .accessibilityAction { m.toggle(g.id) }
             if gb.count > 1 {
                 Button("Clear") { m.perform(gb) }.controlSize(.small).frame(width: 56).disabled(m.busy)
                     .accessibilityLabel("Clear \(g.id)")
