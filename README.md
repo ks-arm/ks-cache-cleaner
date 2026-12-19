@@ -21,6 +21,14 @@
 &nbsp;
 <img src="docs/settings.png" width="440" valign="top" alt="Settings window: Auto-clean schedule and what to clear">
 
+<details>
+<summary>โหมดสว่าง (Light mode)</summary>
+<br>
+<img src="docs/panel-light.png" width="400" valign="top" alt="Menu bar panel in light mode">
+&nbsp;
+<img src="docs/settings-light.png" width="440" valign="top" alt="Settings window in light mode">
+</details>
+
 </div>
 
 ---
