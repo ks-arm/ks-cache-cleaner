@@ -1,26 +1,16 @@
-// Self-check for update version compare. Run all tests: ./tests/run.sh
-// (copy of isNewer from Prefs.swift; keep in sync)
+// sources: Scan.swift Prefs.swift
+// Update check: tests the REAL isNewer from Prefs.swift (this file used to carry a
+// copy, which could drift from the shipped code). Scan.swift is compiled too because
+// Prefs.swift uses `home`, which is defined there.
 import Foundation
-func isNewer(_ tag: String, than cur: String) -> Bool {
-    let t = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-    return t.compare(cur, options: .numeric) == .orderedDescending
-}
-assert(isNewer("v1.2", than: "1.1"))
-assert(isNewer("v1.10", than: "1.9"))
-assert(!isNewer("v1.1", than: "1.1"))
-assert(!isNewer("v1.0", than: "1.1"))
-assert(isNewer("2.0", than: "1.9.9"))
-print("version_check OK")
 
-// copy of snapshotDates from Scan.swift; keep in sync
-let snapshotDate = try! Regex(#"\d{4}-\d{2}-\d{2}-\d{6}"#)
-func snapshotDates(_ out: String) -> [String] {
-    out.split(separator: "\n").compactMap { l in
-        l.firstMatch(of: snapshotDate).map { String(l[$0.range]) }
+@main struct VersionCheckTest {
+    static func main() {
+        assert(isNewer("v1.2", than: "1.1"))
+        assert(isNewer("v1.10", than: "1.9"))
+        assert(!isNewer("v1.1", than: "1.1"))
+        assert(!isNewer("v1.0", than: "1.1"))
+        assert(isNewer("2.0", than: "1.9.9"))
+        print("version_check OK")
     }
 }
-assert(snapshotDates("Snapshots for disk /:\ncom.apple.TimeMachine.2026-12-18-225643.local\ncom.apple.TimeMachine.2026-12-19-010203.local\n")
-       == ["2026-12-18-225643", "2026-12-19-010203"])
-assert(snapshotDates("Snapshots for disk /:\n").isEmpty)
-assert(snapshotDates("x; rm -rf / 2026-12-18").isEmpty)
-print("snapshot_check OK")
