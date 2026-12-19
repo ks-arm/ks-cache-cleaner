@@ -105,6 +105,12 @@ import Foundation
                     grpItem("t1", category: "Trash", bytes: 0)]) == ["Trash", lock],
                "group_order FAIL: Trash (0 KB) must come before Locked, Locked last")
 
+        // 2b) an all-protected group in the FIRST category must still go last — the
+        // rule must not lean on categoryOrder already listing Locked at the end
+        assert(ids([grpItem("t1", category: "Trash", protected: true, bytes: 2_000_000_000),
+                    grpItem("a1", category: "Apps", bytes: 1_000_000)]) == ["Apps", "Trash"],
+               "group_order FAIL: all-protected group in the first category must still go last")
+
         // 3) a mixed group (one protected + one normal item) is actionable and ranks by size
         assert(ids([grpItem("v1", category: dockerCat, protected: true, bytes: 5_000_000_000),
                     grpItem("i1", category: dockerCat, bytes: 1_000_000_000),
