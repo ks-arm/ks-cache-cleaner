@@ -1,8 +1,9 @@
-// sources: Scan.swift
-// Unit tests for the pure scan logic: isBulk positives, autoCleanSelected flags,
-// parseSize (docker/brew output), snapshotDates (tmutil output), fmt wording and
-// the group ordering rules used by the panel. Compiled against the REAL Scan.swift
-// by tests/run.sh.
+// sources: Scan.swift Prefs.swift
+// Unit tests for the pure scan/UI-support logic: isBulk positives, autoCleanSelected
+// flags, parseSize (docker/brew output), snapshotDates (tmutil output), fmt wording,
+// group ordering (incl. the always-last no-action rule), fold state defaults, the
+// panel footer line and the VoiceOver labels. Compiled against the REAL Scan.swift
+// and Prefs.swift by tests/run.sh.
 import Foundation
 
 @main struct ScanTestsTest {
@@ -10,6 +11,12 @@ import Foundation
         CacheItem(id: id, name: name, detail: "", appPath: nil,
                   url: URL(fileURLWithPath: id.hasPrefix("/") ? id : "/tmp/kscc-test/\(id)"),
                   bytes: 500_000_000, protected: false, kind: kind, category: category)
+    }
+
+    static func grpItem(_ id: String, category: String, protected: Bool = false, bytes: Int64) -> CacheItem {
+        CacheItem(id: id, name: id, detail: "", appPath: nil,
+                  url: URL(fileURLWithPath: "/tmp/kscc-test/\(id)"),
+                  bytes: bytes, protected: protected, kind: .folder, category: category)
     }
 
     static func with(bytes: Int64, _ it: CacheItem) -> CacheItem { var c = it; c.bytes = bytes; return c }
@@ -82,6 +89,96 @@ import Foundation
         assert(groupsBySize(g1, g2) && !groupsBySize(g2, g1), "scan_tests FAIL: bigger group must sort first")
         assert(groupsBySize(g2, g2) == false, "scan_tests FAIL: equal groups must not reorder")
         print("group_order OK")
+
+        // MARK: orderedGroups end to end (items -> category -> order), UI spec v1.5 item 2
+
+        let lock = "Locked (in use)", dockerCat = "Docker & Homebrew"
+        func ids(_ items: [CacheItem]) -> [String] { orderedGroups(items).map(\.id) }
+
+        // 1) big Locked group must not push an actionable group down
+        assert(ids([grpItem("l1", category: lock, protected: true, bytes: 2_000_000_000),
+                    grpItem("a1", category: "Apps", bytes: 1_000_000)]) == ["Apps", lock],
+               "group_order FAIL: actionable group must come before Locked")
+
+        // 2) empty Trash (0 KB) is actionable and stays above Locked; Locked is last
+        assert(ids([grpItem("l1", category: lock, protected: true, bytes: 2_000_000_000),
+                    grpItem("t1", category: "Trash", bytes: 0)]) == ["Trash", lock],
+               "group_order FAIL: Trash (0 KB) must come before Locked, Locked last")
+
+        // 3) a mixed group (one protected + one normal item) is actionable and ranks by size
+        assert(ids([grpItem("v1", category: dockerCat, protected: true, bytes: 5_000_000_000),
+                    grpItem("i1", category: dockerCat, bytes: 1_000_000_000),
+                    grpItem("a1", category: "Apps", bytes: 1_000_000)])
+               == [dockerCat, "Apps"],
+               "group_order FAIL: mixed group must rank by its size like an actionable group")
+
+        // 4) actionable groups: bytes descending, equal bytes follow categoryOrder
+        assert(ids([grpItem("b1", category: "Browsers", bytes: 3_000_000_000),
+                    grpItem("a1", category: "Apps", bytes: 3_000_000_000)])
+               == ["Browsers", "Apps"],
+               "group_order FAIL: equal bytes must follow categoryOrder")
+
+        // 5) shuffle invariance: 3 different input orders give the identical sequence
+        let mixed = [grpItem("l1", category: lock, protected: true, bytes: 2_000_000_000),
+                     grpItem("t1", category: "Trash", bytes: 0),
+                     grpItem("d1", category: dockerCat, bytes: 4_000_000_000),
+                     grpItem("a1", category: "Apps", bytes: 1_000_000)]
+        let seq = ids(mixed)
+        assert(seq == ids(mixed.reversed()) && seq == ids(Array(mixed[2...] + mixed[0...1])),
+               "group_order FAIL: order must not depend on input order")
+        assert(seq == [dockerCat, "Apps", "Trash", lock], "group_order FAIL: unexpected sequence: \(seq)")
+
+        // 6) two all-protected groups order by categoryOrder, never by size
+        assert(ids([grpItem("l1", category: lock, protected: true, bytes: 100_000_000_000),
+                    grpItem("v1", category: dockerCat, protected: true, bytes: 1_000_000)])
+               == [dockerCat, lock],
+               "group_order FAIL: no-action groups must follow categoryOrder, not size")
+        print("ordered_groups OK")
+
+        // MARK: groupIsOpen (fold state default; a saved choice wins)
+
+        assert(groupIsOpen("Browsers", state: [:]) == true, "group_open FAIL: groups default open")
+        assert(groupIsOpen(lock, state: [:]) == false, "group_open FAIL: Locked starts closed")
+        assert(groupIsOpen(lock, state: [lock: true]) == true, "group_open FAIL: saved choice must win (open)")
+        assert(groupIsOpen("Browsers", state: ["Browsers": false]) == false, "group_open FAIL: saved choice must win (closed)")
+        print("group_open OK")
+
+        // MARK: freedLine (footer; fixed `now`)
+
+        let now = Date()
+        func entry(_ secondsAgo: TimeInterval, _ bytes: Int64) -> HistoryEntry {
+            HistoryEntry(date: now.addingTimeInterval(-secondsAgo), bytes: bytes, auto: false, what: "x")
+        }
+        assert(freedLine([], now: now) == nil, "freed_line FAIL: empty history must hide the line")
+        assert(freedLine([entry(120, 0), entry(60, 0)], now: now) == nil,
+               "freed_line FAIL: only zero-byte entries must hide the line")
+        assert(freedLine([entry(30, 500_000_000)], now: now) == "Freed so far: 500 MB · last freed just now",
+               "freed_line FAIL: fresh entry must read \"just now\"")
+        assert(freedLine([entry(-3600, 500_000_000)], now: now)?.hasSuffix("last freed just now") == true,
+               "freed_line FAIL: future date (clock change) must read \"just now\"")
+        assert(freedLine([entry(3600 * 10, 500_000_000)], now: now) == "Freed so far: 500 MB · last freed 10 hours ago",
+               "freed_line FAIL: 10 h entry must read \"10 hours ago\"")
+        assert(freedLine([entry(3600 * 10, 500_000_000), entry(20, 0)], now: now)?
+               .hasSuffix("last freed 10 hours ago") == true,
+               "freed_line FAIL: a newer zero-byte entry must not reset \"last freed\"")
+        print("freed_line OK")
+
+        // MARK: VoiceOver labels (row + menu bar)
+
+        assert(rowLabel(bulkItem("/tmp/kscc-test/x", "Google Chrome", kind: .folder)).hasSuffix(", 500 MB"),
+               "labels FAIL: row label must contain the size")
+        assert(rowLabel(grpItem("l1", category: lock, protected: true, bytes: 2_000_000_000)).hasSuffix(", locked"),
+               "labels FAIL: protected row must say locked")
+        assert(rowLabel(with(bytes: -1, bulkItem("/tmp/kscc-test/u", "Unknown", kind: .folder))).contains("size unknown"),
+               "labels FAIL: unknown size must say so")
+        assert(rowLabel(with(bytes: 0, bulkItem("/tmp/kscc-test/z", "Zero", kind: .folder))).contains("0 KB"),
+               "labels FAIL: zero size must read 0 KB")
+        assert(menuBarLabel(usedPct: 92, warn: true, update: "v1.5")
+               == "Disk 92 percent used, almost full, update v1.5 available",
+               "labels FAIL: menu bar label with warning + update")
+        assert(menuBarLabel(usedPct: 62, warn: false, update: nil) == "Disk 62 percent used",
+               "labels FAIL: plain menu bar label")
+        print("labels OK")
 
         print("scan_tests OK")
     }

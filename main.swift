@@ -29,13 +29,11 @@ import UserNotifications
     var bulk: [CacheItem] { all.filter(isBulk) }
     var clearable: Int64 { bulk.reduce(0) { $0 + $1.bytes } }
     var freedTotal: Int64 { history.reduce(0) { $0 + $1.bytes } }
-    var groups: [CacheGroup] {
-        let d = Dictionary(grouping: all, by: category)
-        // biggest group first so the top of the panel shows what eats the most disk;
-        // ties and empty/unknown groups (Trash at 0) fall back to the fixed order (UI spec item 3)
-        return categoryOrder.compactMap { c in d[c].map { CacheGroup(id: c, items: $0.sorted(by: itemsBySizeDesc)) } }
-            .sorted(by: groupsBySize)
-    }
+    var groups: [CacheGroup] { orderedGroups(all) }
+
+    /// Fold state per group (UI spec v1.5 item 1): default open, "Locked (in use)" starts closed.
+    func isOpen(_ id: String) -> Bool { groupIsOpen(id, state: p.groupOpen) }
+    func toggle(_ id: String) { p.groupOpen[id] = !isOpen(id) }
 
     init() {
         p.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subs)
@@ -170,11 +168,19 @@ struct Panel: View {
                 Text("Used \(m.usedPct)% · Free \(fmt(m.free)) of \(fmt(m.total))").font(.headline)
                     .foregroundStyle(m.warn ? .red : .primary)
                 Spacer()
-                if m.busy || m.scanningExtras { ProgressView().controlSize(.small) }
-                Button { m.refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }.disabled(m.busy)
+                if m.busy || m.scanningExtras { ProgressView().controlSize(.small).accessibilityLabel("Scanning") }
+                Button { m.refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(m.busy)
+                    .accessibilityLabel("Refresh")
+                    .help("Refresh (⌘R)")
+                    .keyboardShortcut("r", modifiers: .command)
                 Button { SettingsWindow.show(m) } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
+                    .help("Settings")
             }
             ProgressView(value: Double(m.usedPct), total: 100).tint(m.warn ? .red : .accentColor)
+                .accessibilityLabel("Disk usage")
+                .accessibilityValue("\(m.usedPct) percent used")
             if m.warn {
                 Label("Disk almost full (≥\(m.p.warnPct)%). Clear caches below.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red)
@@ -184,7 +190,9 @@ struct Panel: View {
                 VStack(spacing: 4) {
                     ForEach(m.groups) { g in
                         GroupHeader(m: m, g: g)
-                        ForEach(g.items) { it in Row(m: m, it: it) }
+                        if m.isOpen(g.id) {
+                            ForEach(g.items) { it in Row(m: m, it: it) }
+                        }
                     }
                     if m.scanningExtras {
                         Text("Scanning old projects, Docker, Homebrew…").font(.caption).foregroundStyle(.secondary)
@@ -201,9 +209,8 @@ struct Panel: View {
                 }
                 .buttonStyle(.link)
             }
-            if let last = m.history.last {
-                Text("Freed so far: \(fmt(m.freedTotal)) · last \(last.date.formatted(.relative(presentation: .named).locale(Locale(identifier: "en"))))")
-                    .font(.caption).foregroundStyle(.secondary)
+            if let line = freedLine(m.history) {
+                Text(line).font(.caption).foregroundStyle(.secondary)
             }
             // inline confirm: a modal .alert steals focus and closes the menu bar panel
             if m.confirm {
@@ -220,6 +227,8 @@ struct Panel: View {
                     Button("Clear all (\(fmt(m.clearable)))") { m.confirm = true }.disabled(m.busy || m.clearable == 0)
                     Spacer()
                     Button("Quit") { NSApp.terminate(nil) }
+                        .keyboardShortcut("q", modifiers: .command)
+                        .help("Quit (⌘Q)")
                 }
             }
         }
@@ -232,17 +241,37 @@ struct Panel: View {
 struct GroupHeader: View {
     @ObservedObject var m: Model
     let g: CacheGroup
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     var body: some View {
         let gb = g.items.filter(isBulk)
         HStack {
-            Image(systemName: categoryIcon[g.id] ?? "folder").frame(width: 20)
-            Text(g.id).font(.subheadline.bold())
-            Text("\(g.items.count)").font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Text(fmt(g.bytes)).font(.subheadline.bold()).monospacedDigit()
-                .frame(width: 72, alignment: .trailing)   // size column lines up with the rows (UI spec item 5)
+            // whole row except the Clear button toggles open/closed (UI spec v1.5 item 1)
+            Button {
+                if reduceMotion { m.toggle(g.id) }
+                else { withAnimation(.easeOut(duration: 0.15)) { m.toggle(g.id) } }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
+                        .frame(width: 12)
+                        .rotationEffect(.degrees(m.isOpen(g.id) ? 90 : 0))
+                    Image(systemName: categoryIcon[g.id] ?? "folder").frame(width: 20)
+                    Text(g.id).font(.subheadline.bold())
+                    Text("\(g.items.count)").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(fmt(g.bytes)).font(.subheadline.bold()).monospacedDigit()
+                        .frame(width: 72, alignment: .trailing)   // size column lines up with the rows
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(g.id), \(g.items.count) items, \(fmt(g.bytes))")
+            .accessibilityValue(m.isOpen(g.id) ? "expanded" : "collapsed")
+            .accessibilityAddTraits(.isHeader)
             if gb.count > 1 {
                 Button("Clear") { m.perform(gb) }.controlSize(.small).frame(width: 56).disabled(m.busy)
+                    .accessibilityLabel("Clear \(g.id)")
+                    .help("Clear \(gb.count) items in \(g.id)")   // also documents what a collapsed group's Clear touches
             } else {
                 Color.clear.frame(width: 56, height: 1)
             }
@@ -277,22 +306,30 @@ struct Row: View {
                 }
             }
             .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(it.name).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(it.protected ? .secondary : .primary)
                 // one short line, tail truncation; the full path is on hover via .help below
                 Text(it.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
+            // one VoiceOver stop for the whole row info: name + size (+ locked)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(rowLabel(it))
+            .accessibilityValue(it.detail)
             Spacer()
             // size is the primary data: primary color, semibold ≥ 1 GB; "—" and locked rows stay muted
             Text(it.bytes < 0 ? "—" : fmt(it.bytes)).monospacedDigit()
                 .frame(width: 72, alignment: .trailing)
                 .foregroundStyle(it.bytes < 0 || it.protected ? Color.secondary : Color.primary)
                 .fontWeight(it.bytes >= 1_000_000_000 ? .semibold : .regular)
+                .accessibilityHidden(true)   // already read inside rowLabel
             if it.protected {
                 Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 56)
+                    .accessibilityHidden(true)   // "locked" is said in rowLabel
             } else {
                 Button(button) { m.perform([it]) }.controlSize(.small).frame(width: 56).disabled(m.busy)
+                    .accessibilityLabel("\(button) \(it.name)")   // e.g. "Clear Google Chrome"
             }
         }
         .padding(.vertical, 2)
@@ -463,9 +500,17 @@ struct SettingsView: View {
         MenuBarExtra {
             Panel(m: m)
         } label: {
-            // badge: warning icon replaces the drive icon when near full
-            Image(systemName: m.warn ? "exclamationmark.triangle.fill" : "internaldrive")
-            Text("\(m.usedPct)%")
+            HStack(spacing: 4) {
+                // badge: warning icon replaces the drive icon when near full; the update
+                // badge is its own glyph at the end so the two can never overlap
+                Image(systemName: m.warn ? "exclamationmark.triangle.fill" : "internaldrive")
+                Text("\(m.usedPct)%")
+                if m.update != nil {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 11))   // template render follows the menu bar tint
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(menuBarLabel(usedPct: m.usedPct, warn: m.warn, update: m.update?.tag_name))
         }
         .menuBarExtraStyle(.window)
     }
