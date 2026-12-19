@@ -1,0 +1,36 @@
+name: CI
+
+# Tests and a universal build on every push to main and every pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tests
+        run: ./tests/run.sh
+
+      - name: Build app
+        env: { CI: "1", APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
+        run: ./build.sh
+
+      - name: Verify binary
+        env: { APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
+        run: |
+          BIN="$APP/Contents/MacOS/CacheCleaner"
+          lipo -archs "$BIN" | grep -q "x86_64 arm64"
+          for a in arm64 x86_64; do vtool -arch $a -show-build "$BIN" | grep -q "minos 14.0"; done
+          codesign -v --verbose=2 "$APP"

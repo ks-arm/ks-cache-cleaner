@@ -19,7 +19,7 @@ jobs:
         run: test "${GITHUB_REF_NAME#v}" = "$(cat VERSION)" || { echo "Tag $GITHUB_REF_NAME != VERSION $(cat VERSION)"; exit 1; }
 
       - name: Tests
-        run: swiftc tests/version_check.swift -o /tmp/vc && /tmp/vc
+        run: ./tests/run.sh
 
       - name: Build app
         env: { CI: "1", APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
