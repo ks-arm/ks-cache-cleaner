@@ -91,10 +91,46 @@ func itemsBySizeDesc(_ a: CacheItem, _ b: CacheItem) -> Bool {
     return a.bytes > b.bytes
 }
 
+/// A group is actionable if at least one row has a button (a group of only protected
+/// items is information-only). Mixed groups (e.g. Docker with a protected volume plus
+/// clearable images) count as actionable.
+func hasAction(_ g: CacheGroup) -> Bool { g.items.contains { !$0.protected } }
+
 /// Groups biggest first; ties and empty/unknown groups keep the fixed category order.
+/// Information-only groups (no button at all) always come last, in `categoryOrder`
+/// order, never by size — a 2 GB Locked group must not push clearable groups down.
 func groupsBySize(_ a: CacheGroup, _ b: CacheGroup) -> Bool {
-    if a.bytes == b.bytes { return categoryOrder.firstIndex(of: a.id)! < categoryOrder.firstIndex(of: b.id)! }
+    let (x, y) = (hasAction(a), hasAction(b))
+    if x != y { return x }                       // actionable before no-action
+    let (i, j) = (categoryOrder.firstIndex(of: a.id)!, categoryOrder.firstIndex(of: b.id)!)
+    if !x || a.bytes == b.bytes { return i < j } // no-action: fixed order; ties: fixed order
     return a.bytes > b.bytes
+}
+
+/// The panel's group list: items -> categories -> sorted groups. Here (not in the UI
+/// file) so the ordering rules are testable end to end.
+func orderedGroups(_ all: [CacheItem]) -> [CacheGroup] {
+    let d = Dictionary(grouping: all, by: category)
+    return categoryOrder.compactMap { c in d[c].map { CacheGroup(id: c, items: $0.sorted(by: itemsBySizeDesc)) } }
+        .sorted(by: groupsBySize)
+}
+
+/// Default open; the info-only "Locked (in use)" group starts closed. A saved choice wins.
+func groupIsOpen(_ id: String, state: [String: Bool]) -> Bool { state[id] ?? (id != "Locked (in use)") }
+
+/// VoiceOver text for one row: name + size, "+ locked" for protected items.
+func rowLabel(_ it: CacheItem) -> String {
+    var s = "\(it.name), \(it.bytes < 0 ? "size unknown" : fmt(it.bytes))"
+    if it.protected { s += ", locked" }
+    return s
+}
+
+/// VoiceOver text for the whole menu bar item.
+func menuBarLabel(usedPct: Int, warn: Bool, update: String?) -> String {
+    var s = "Disk \(usedPct) percent used"
+    if warn { s += ", almost full" }
+    if let u = update { s += ", update \(u) available" }
+    return s
 }
 
 let cOld = "Old projects (node_modules)", cDocker = "Docker & Homebrew"

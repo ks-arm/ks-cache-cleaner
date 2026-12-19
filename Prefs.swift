@@ -12,6 +12,7 @@ let ud = UserDefaults.standard
     @Published var nodeAgeDays: Int { didSet { ud.set(nodeAgeDays, forKey: "nodeAgeDays") } }
     @Published var scanNode: Bool { didSet { ud.set(scanNode, forKey: "scanNode") } }
     @Published var checkUpdates: Bool { didSet { ud.set(checkUpdates, forKey: "checkUpdates") } }
+    @Published var groupOpen: [String: Bool] { didSet { ud.set(groupOpen, forKey: "groupOpen") } }  // collapsed state per group
     // auto-clean
     @Published var autoMode: String { didSet { ud.set(autoMode, forKey: "autoMode") } }   // off / daily / weekly
     @Published var autoWhenFull: Bool { didSet { ud.set(autoWhenFull, forKey: "autoWhenFull") } }
@@ -29,6 +30,7 @@ let ud = UserDefaults.standard
         nodeAgeDays = ud.object(forKey: "nodeAgeDays") as? Int ?? 30
         scanNode = ud.object(forKey: "scanNode") as? Bool ?? true
         checkUpdates = ud.object(forKey: "checkUpdates") as? Bool ?? true
+        groupOpen = ud.dictionary(forKey: "groupOpen") as? [String: Bool] ?? [:]
         autoMode = ud.string(forKey: "autoMode") ?? "off"
         autoWhenFull = ud.object(forKey: "autoWhenFull") as? Bool ?? false
         autoCaches = ud.object(forKey: "autoCaches") as? Bool ?? true
@@ -92,6 +94,19 @@ struct HistoryEntry: Codable, Identifiable {
     let bytes: Int64
     let auto: Bool
     let what: String        // short summary, e.g. "3 items: npm, Chrome, Trash"
+}
+
+/// Footer line for the panel. "last freed" looks at the latest entry that actually
+/// freed something (an auto-clean that freed 0 must not read as "freed"); nil = no
+/// line at all. Under a minute, or a future date (clock change), reads "just now".
+/// Pure so a test can fix `now`.
+func freedLine(_ h: [HistoryEntry], now: Date = Date()) -> String? {
+    guard let last = h.last(where: { $0.bytes > 0 }) else { return nil }
+    let total = h.reduce(0) { $0 + $1.bytes }
+    let age = now.timeIntervalSince(last.date)
+    let when = age < 60 ? "just now"
+        : last.date.formatted(.relative(presentation: .named).locale(Locale(identifier: "en")))
+    return "Freed so far: \(fmt(total)) · last freed \(when)"
 }
 
 let historyURL: URL = {
