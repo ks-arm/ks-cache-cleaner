@@ -267,7 +267,11 @@ struct GroupHeader: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(g.id), \(g.items.count) items, \(fmt(g.bytes))")
             .accessibilityValue(m.isOpen(g.id) ? "expanded" : "collapsed")
+            .accessibilityAddTraits(.isButton)   // VoiceOver: header is pressable (AXPress)
             .accessibilityAddTraits(.isHeader)
+            // element(children: .ignore) strips the inner Button's action, so the
+            // pressable action must be re-exposed for VoiceOver (VO+Space)
+            .accessibilityAction { m.toggle(g.id) }
             if gb.count > 1 {
                 Button("Clear") { m.perform(gb) }.controlSize(.small).frame(width: 56).disabled(m.busy)
                     .accessibilityLabel("Clear \(g.id)")
@@ -501,13 +505,11 @@ struct SettingsView: View {
             Panel(m: m)
         } label: {
             HStack(spacing: 4) {
-                // badge: warning icon replaces the drive icon when near full; the update
-                // badge is its own glyph at the end so the two can never overlap
+                // icon: warning replaces the drive icon when near full. MenuBarExtra draws
+                // only the first Image and first Text, so the update signal lives in the
+                // Text as a plain "↑" (spec Errata 2026-12-19; a second Image is dropped)
                 Image(systemName: m.warn ? "exclamationmark.triangle.fill" : "internaldrive")
-                Text("\(m.usedPct)%")
-                if m.update != nil {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 11))   // template render follows the menu bar tint
-                }
+                Text("\(m.usedPct)%" + (m.update != nil ? "↑" : ""))
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(menuBarLabel(usedPct: m.usedPct, warn: m.warn, update: m.update?.tag_name))
