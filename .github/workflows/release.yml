@@ -6,7 +6,9 @@ on:
   workflow_dispatch:    # manual run -> build, upload DMG as workflow artifact only
 
 permissions:
-  contents: write
+  contents: write       # publish the GitHub Release
+  id-token: write       # OIDC token for the Sigstore signing certificate (attestation)
+  attestations: write   # store the provenance attestation
 
 jobs:
   build:
@@ -36,6 +38,10 @@ jobs:
       - name: Build DMG
         env: { APP: "${{ runner.temp }}/KS Cache Cleaner.app" }
         run: ./dmg.sh && (cd dist && shasum -a 256 -c *.sha256)
+
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with: { subject-path: "dist/*.dmg" }
 
       - uses: actions/upload-artifact@v7
         with: { name: dmg, path: dist/* }
