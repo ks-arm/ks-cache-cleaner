@@ -250,7 +250,7 @@ struct TempConfirm: View {
     let it: CacheItem
     var body: some View {
         if case .temp(let target, _) = it.kind {
-            Text("Delete everything in \(target) (\(fmt(it.bytes)))? This cannot be undone. A running job may be using it: finish or stop it first.")
+            Text("Delete \(fileType(target) == .typeDirectory ? "everything in " : "")\(target) (\(fmt(it.bytes)))? This cannot be undone. A running job may be using it: finish or stop it first.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if it.url.lastPathComponent == "opencode" {
                 HStack {
