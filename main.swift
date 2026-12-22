@@ -248,18 +248,32 @@ struct TempConfirm: View {
     @ObservedObject var m: Model
     @ObservedObject var p: Prefs
     let it: CacheItem
+    @State private var old: (count: Int, bytes: Int64)?   // nil = still counting
+    var oldText: String {
+        guard let o = old else { return "counting…" }
+        return o.count == 0 ? "none" : "\(o.count) clone\(o.count == 1 ? "" : "s"), \(fmt(o.bytes))"
+    }
     var body: some View {
         if case .temp(let target, _) = it.kind {
             Text("Delete \(fileType(target) == .typeDirectory ? "everything in " : "")\(target) (\(fmt(it.bytes)))? This cannot be undone. A running job may be using it: finish or stop it first.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if it.url.lastPathComponent == "opencode" {
                 HStack {
-                    Stepper("Or only clones untouched for \(p.tempCloneDays) day\(p.tempCloneDays == 1 ? "" : "s")",
+                    Stepper("Or only clones untouched for \(p.tempCloneDays) day\(p.tempCloneDays == 1 ? "" : "s") (\(oldText))",
                             value: $p.tempCloneDays, in: 1...90).font(.caption)
                     Spacer()
                     Button("Delete old clones") { go(.temp(target: target, olderThan: p.tempCloneDays)) }
-                        .disabled(m.busy)
+                        .disabled(m.busy || (old?.count ?? 0) == 0)
                         .help("Keeps every clone with any file changed in that time, and anything from today")
+                }
+                .task(id: p.tempCloneDays) {
+                    old = nil
+                    let days = p.tempCloneDays
+                    let r = await Task.detached { () -> (count: Int, bytes: Int64) in
+                        let c = oldClones(in: target, days: days)
+                        return (c.count, c.reduce(0) { $0 + dirSize($1) })
+                    }.value
+                    if !Task.isCancelled { old = r }   // days changed meanwhile: a newer count is running
                 }
             }
             HStack {

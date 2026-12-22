@@ -105,7 +105,7 @@ shasum -a 256 -c KS-Cache-Cleaner-<version>.dmg.sha256
 | แอปที่ชื่อตรงกับคำในช่อง **Locked** | — | — |
 
 - ทุกการลบต้องกดยืนยันใน panel ก่อน
-- Temp folders: ลบเฉพาะของข้างใน ไม่ลบ symlink และไม่แสดง symlink ที่ชี้ออกไปที่อื่น ยกเว้น `opencode` ที่ย้ายไปดิสก์อื่น
+- Temp folders: ถ้า `opencode` เป็น symlink ไปดิสก์อื่น จะลบเฉพาะของข้างในปลายทาง ตัว symlink ยังอยู่ ส่วน symlink อื่นไม่แสดงและไม่ลบ
 - ล้างอัตโนมัติปิดไว้เป็นค่าเริ่มต้น
 - ตั้งคำในช่อง Locked ได้ในหน้า Settings
 

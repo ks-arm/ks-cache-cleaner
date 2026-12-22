@@ -51,6 +51,10 @@ import Foundation
         check(orderedGroups(list()).map(\.id) == [cTemp], "group must be known to the panel")
         check(userTempDir().map { realPath($0.path)!.hasPrefix("/private/var/folders/") } == true, "real per-user temp dir")
 
+        // a pipe is neither offered nor a crash
+        mkfifo(T.appendingPathComponent("pipe").path, 0o600)
+        check(!names(tempItems(in: T, minBytes: -1, volumes: vols)).contains("pipe"), "special files must be skipped")
+
         // symlinks: only opencode -> <disk>/.../opencode is accepted
         try file("Volumes/Disk/storage/opencode/x/a"); try file("Volumes/Disk/project/a"); try file("other/deep/down/below/opencode/a")
         try link("T/opencode", to: store); try link("T/project", to: base.appendingPathComponent("Volumes/Disk/project"))
@@ -63,6 +67,9 @@ import Foundation
                     base.appendingPathComponent("Volumes/Disk"), base.appendingPathComponent("Volumes/Disk/project"), T, base.appendingPathComponent("missing/opencode")] {
             try link("T/opencode", to: bad)
             check(tempTarget(oc, volumes: vols) == nil, "must refuse link to \(bad.path)")
+            let row = list().first { $0.url.lastPathComponent == "opencode" }
+            check(row?.protected == true && row?.bytes == -1, "refused link must show without a button")
+            check(row!.detail.hasPrefix("Broken link") == (realPath(bad.path) == nil), "only a dead link reads as broken")
         }
         _ = try dir("Volumes/opencode"); try link("T/opencode", to: base.appendingPathComponent("Volumes/opencode"))
         check(tempTarget(oc, volumes: vols) == nil, "must refuse a whole disk named opencode")
@@ -92,6 +99,7 @@ import Foundation
         try link("\(s)/linked", to: base.appendingPathComponent("other"))
         try age("other", hours: 72)
         _ = run(["/usr/bin/touch", "-h", "-t", "202001010000", base.appendingPathComponent("\(s)/linked").path])
+        check(Set(oldClones(in: store.path, days: 1, now: now).map(\.lastPathComponent)) == ["old", "readonly"], "confirm count must match what is deleted")
         clearTemp(oc, target: store.path, olderThan: 0, now: now, volumes: vols)   // 0 must act as 1
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
         for gone in ["old", "readonly"] { check(!exists("\(s)/\(gone)"), "\(gone) clone must be deleted") }
@@ -118,7 +126,7 @@ import Foundation
 
         // plain folder and file through the real clear()
         for it in list() where it.name != "claude-x" { clear(it) }
-        check(exists("T/big") && !exists("T/big/a") && !exists("T/big.bin"), "folder emptied but kept; file deleted")
+        check(!exists("T/big") && !exists("T/big.bin"), "plain folder and file must be deleted")
         check(exists("T/small/a") && exists("T/claude-x/a"), "siblings must be untouched")
         print("temp_folders OK")
     }

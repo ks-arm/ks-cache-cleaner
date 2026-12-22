@@ -422,7 +422,12 @@ func snapshotItem() -> CacheItem? {
 
 /// Per-user temp dir (same as `getconf DARWIN_USER_TEMP_DIR`). Not $TMPDIR /
 /// temporaryDirectory: those can point at the shared /tmp when started from a shell.
+/// `-kscc-temp-dir <path>` on the command line swaps in a fake folder for UI tests; read from
+/// the launch arguments only, so it can never stick as a saved setting.
 func userTempDir() -> URL? {
+    if let p = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["kscc-temp-dir"] as? String {
+        return URL(fileURLWithPath: p, isDirectory: true)
+    }
     var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
     guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count) > 0 else { return nil }
     return URL(fileURLWithPath: String(cString: buf), isDirectory: true)
@@ -462,10 +467,16 @@ func tempTarget(_ u: URL, volumes: String = "/Volumes") -> String? {
 func tempItems(in root: URL, locked: [String] = [], minBytes: Int64 = 100_000_000, volumes: String = "/Volumes") -> [CacheItem] {
     let fm = FileManager.default
     return ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).compactMap { u in
-        guard let target = tempTarget(u, volumes: volumes), let a = try? fm.attributesOfItem(atPath: target) else { return nil }
+        let n = u.lastPathComponent
+        guard let target = tempTarget(u, volumes: volumes), let a = try? fm.attributesOfItem(atPath: target) else {
+            // an opencode link we will not clear: say why, no button. Other links stay hidden.
+            guard n == "opencode", let dest = try? fm.destinationOfSymbolicLink(atPath: u.path) else { return nil }
+            return CacheItem(id: u.path, name: "OpenCode temp clones",
+                             detail: (realPath(u.path) == nil ? "Broken link (disk not connected?): " : "Not cleared here, links to ") + dest,
+                             appPath: nil, url: u, bytes: -1, protected: true, kind: .temp(target: dest), category: cTemp)
+        }
         let bytes = tempSize(target)
         guard bytes > minBytes else { return nil }
-        let n = u.lastPathComponent
         var detail = "Modified"
         if let d = a[.modificationDate] as? Date {
             detail += " " + d.formatted(.relative(presentation: .named).locale(Locale(identifier: "en")))
@@ -504,20 +515,29 @@ func touched(_ dir: URL, after cutoff: Date) -> Bool {
     return failed
 }
 
-/// Clear one temp item. `target` is the path the user confirmed: if the link now points
-/// somewhere else, or its disk is gone, nothing is deleted. The link itself always stays.
-func clearTemp(_ u: URL, target: String, olderThan days: Int?, now: Date = Date(), volumes: String = "/Volumes") {
-    guard tempTarget(u, volumes: volumes) == target else { return }
-    let t = URL(fileURLWithPath: target)
-    guard let days else { clearContents(t); return }
+/// Subfolders of `target` with nothing changed for `days`. Used for the confirm text and the delete.
+func oldClones(in target: String, days: Int, now: Date = Date()) -> [URL] {
     // at least a full day, and never anything from today (a DST day can be 25 h long)
     let cutoff = min(now.addingTimeInterval(-Double(max(1, days)) * 86400), Calendar.current.startOfDay(for: now))
-    for c in (try? FileManager.default.contentsOfDirectory(at: t, includingPropertiesForKeys: nil)) ?? [] {
-        // real folders only: loose files and symlinks are not clones
-        guard fileType(c.path) == .typeDirectory, !touched(c, after: cutoff) else { continue }
-        if (try? FileManager.default.removeItem(at: c)) == nil {
-            makeWritable(c); try? FileManager.default.removeItem(at: c)
-        }
+    let all = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: target), includingPropertiesForKeys: nil)) ?? []
+    // real folders only: loose files and symlinks are not clones
+    return all.filter { fileType($0.path) == .typeDirectory && !touched($0, after: cutoff) }
+}
+
+/// Clear one temp item. `target` is the path the user confirmed: if the link now points
+/// somewhere else, or its disk is gone, nothing is deleted. A link and its target folder
+/// always stay (only the contents go); a plain folder or file is removed.
+func clearTemp(_ u: URL, target: String, olderThan days: Int?, now: Date = Date(), volumes: String = "/Volumes") {
+    guard tempTarget(u, volumes: volumes) == target else { return }
+    if let days { oldClones(in: target, days: days, now: now).forEach(removeForced) }
+    else if fileType(u.path) == .typeSymbolicLink { clearContents(URL(fileURLWithPath: target)) }
+    else { removeForced(u) }
+}
+
+/// removeItem, retried after fixing read-only folders.
+func removeForced(_ u: URL) {
+    if (try? FileManager.default.removeItem(at: u)) == nil {
+        makeWritable(u); try? FileManager.default.removeItem(at: u)
     }
 }
 
@@ -534,9 +554,7 @@ func clear(_ it: CacheItem) {
         // one by one: a busy snapshot (backup running) fails alone, the rest still go
         for d in dates { _ = run(["/usr/bin/tmutil", "deletelocalsnapshots", d], timeout: 300) }
     case .wholeDir:
-        if (try? FileManager.default.removeItem(at: it.url)) == nil {
-            makeWritable(it.url); try? FileManager.default.removeItem(at: it.url)
-        }
+        removeForced(it.url)
     case .temp(let target, let days):
         clearTemp(it.url, target: target, olderThan: days)
     case .folder:
