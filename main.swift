@@ -15,6 +15,8 @@ import UserNotifications
     @Published var scanningExtras = false
     @Published var confirm = false
     @Published var confirmTemp: CacheItem?     // temp folder waiting for the inline confirm
+    // old clones for the confirm text, nil = still counting (@State needs full Xcode to build)
+    @Published var oldCount: (count: Int, bytes: Int64)?
     @Published var history: [HistoryEntry] = loadHistory()
     @Published var update: Release?
     @Published var updateMsg = ""
@@ -248,9 +250,8 @@ struct TempConfirm: View {
     @ObservedObject var m: Model
     @ObservedObject var p: Prefs
     let it: CacheItem
-    @State private var old: (count: Int, bytes: Int64)?   // nil = still counting
     var oldText: String {
-        guard let o = old else { return "counting…" }
+        guard let o = m.oldCount else { return "counting…" }
         return o.count == 0 ? "none" : "\(o.count) clone\(o.count == 1 ? "" : "s"), \(fmt(o.bytes))"
     }
     var body: some View {
@@ -263,17 +264,17 @@ struct TempConfirm: View {
                             value: $p.tempCloneDays, in: 1...90).font(.caption)
                     Spacer()
                     Button("Delete old clones") { go(.temp(target: target, olderThan: p.tempCloneDays)) }
-                        .disabled(m.busy || (old?.count ?? 0) == 0)
+                        .disabled(m.busy || (m.oldCount?.count ?? 0) == 0)
                         .help("Keeps every clone with any file changed in that time, and anything from today")
                 }
                 .task(id: p.tempCloneDays) {
-                    old = nil
+                    m.oldCount = nil
                     let days = p.tempCloneDays
                     let r = await Task.detached { () -> (count: Int, bytes: Int64) in
                         let c = oldClones(in: target, days: days)
                         return (c.count, c.reduce(0) { $0 + dirSize($1) })
                     }.value
-                    if !Task.isCancelled { old = r }   // days changed meanwhile: a newer count is running
+                    if !Task.isCancelled { m.oldCount = r }   // days changed meanwhile: a newer count is running
                 }
             }
             HStack {
