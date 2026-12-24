@@ -7,6 +7,9 @@ enum Kind {
     case wholeDir               // delete the folder itself (node_modules)
     case command([String])      // run argv (docker / brew)
     case snapshots([String])    // Time Machine local snapshot dates; own button only, never bulk/auto
+    // child of the user temp dir; own button + confirm only, never bulk/auto (a job may be using it).
+    // target = real path shown to the user; olderThan = only subfolders untouched for N days
+    case temp(target: String, olderThan: Int? = nil)
 }
 
 struct CacheItem: Identifiable {
@@ -133,12 +136,12 @@ func menuBarLabel(usedPct: Int, warn: Bool, update: String?) -> String {
     return s
 }
 
-let cOld = "Old projects (node_modules)", cDocker = "Docker & Homebrew"
-let categoryOrder = ["Trash", "Browsers", "Apps", "App updates", "Developer tools", cDocker, cOld, "Xcode & Simulator",
+let cOld = "Old projects (node_modules)", cDocker = "Docker & Homebrew", cTemp = "Temp folders"
+let categoryOrder = ["Trash", "Browsers", "Apps", "App updates", "Developer tools", cTemp, cDocker, cOld, "Xcode & Simulator",
                      "macOS system", "Leftovers (app removed)", "Other", "Locked (in use)"]
 let categoryIcon: [String: String] = [
     "Trash": "trash", "Browsers": "globe", "Apps": "square.grid.2x2", "App updates": "arrow.down.circle",
-    "Developer tools": "hammer", cDocker: "shippingbox", cOld: "folder.badge.minus", "Xcode & Simulator": "iphone",
+    "Developer tools": "hammer", cTemp: "hourglass", cDocker: "shippingbox", cOld: "folder.badge.minus", "Xcode & Simulator": "iphone",
     "macOS system": "gearshape", "Leftovers (app removed)": "questionmark.folder", "Other": "folder",
     "Locked (in use)": "lock",
 ]
@@ -166,18 +169,18 @@ func category(_ it: CacheItem) -> String {
 }
 
 /// Included in "Clear all" / group Clear: safe to re-download. Trash, Archives, Docker,
-/// old projects and Time Machine snapshots need an explicit click (data you may still want).
+/// old projects, temp folders and Time Machine snapshots need an explicit click (data you may still want).
 func isBulk(_ it: CacheItem) -> Bool {
     if it.protected || it.bytes == 0 { return false }
     switch it.kind {
-    case .trash, .wholeDir, .snapshots: return false
+    case .trash, .wholeDir, .snapshots, .temp: return false
     case .command(let a): return a.first?.hasSuffix("brew") == true
     case .folder: return it.url.lastPathComponent != "Archives"
     }
 }
 
 /// What auto-clean may clear given the user's toggles. Same rules as the panel buttons:
-/// Trash, Time Machine snapshots and protected items are never included, no matter
+/// Trash, temp folders, Time Machine snapshots and protected items are never included, no matter
 /// which toggles are on. Lives here (not in the UI file) so tests compile the real logic.
 func autoCleanSelected(_ cand: [CacheItem], caches: Bool, brew: Bool, docker: Bool, node: Bool) -> [CacheItem] {
     cand.filter { it in
@@ -186,7 +189,7 @@ func autoCleanSelected(_ cand: [CacheItem], caches: Bool, brew: Bool, docker: Bo
         case .folder: return caches && isBulk(it)
         case .wholeDir: return node
         case .command: return it.id.hasPrefix("brew:") ? brew : docker
-        case .trash, .snapshots: return false   // never automatic
+        case .trash, .snapshots, .temp: return false   // never automatic
         }
     }
 }
@@ -295,11 +298,12 @@ func scan(_ o: ScanOpts) -> [CacheItem] {
     return list
 }
 
-/// Slow scan: old node_modules, Docker, Homebrew.
+/// Slow scan: old node_modules, Docker, Homebrew, temp folders.
 func scanExtras(_ o: ScanOpts) -> [CacheItem] {
     var out = oldNodeModules(roots: o.nodeRoots, ageDays: o.nodeAgeDays)
     out += dockerItems()
     if let b = brewItem() { out.append(b) }
+    if let t = userTempDir() { out += tempItems(in: t, locked: o.locked) }
     return out
 }
 
@@ -414,6 +418,129 @@ func snapshotItem() -> CacheItem? {
                      kind: .snapshots(dates), category: "macOS system")
 }
 
+// MARK: temp folders
+
+/// Per-user temp dir (same as `getconf DARWIN_USER_TEMP_DIR`). Not $TMPDIR /
+/// temporaryDirectory: those can point at the shared /tmp when started from a shell.
+/// `-kscc-temp-dir <path>` on the command line swaps in a fake folder for UI tests; read from
+/// the launch arguments only, so it can never stick as a saved setting.
+func userTempDir() -> URL? {
+    if let p = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["kscc-temp-dir"] as? String {
+        return URL(fileURLWithPath: p, isDirectory: true)
+    }
+    var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+    guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count) > 0 else { return nil }
+    return URL(fileURLWithPath: String(cString: buf), isDirectory: true)
+}
+
+/// Path with every symlink resolved; nil if it does not exist (e.g. disk not mounted).
+func realPath(_ p: String) -> String? {
+    guard let r = realpath(p, nil) else { return nil }
+    defer { free(r) }
+    return String(cString: r)
+}
+
+func fileType(_ p: String) -> FileAttributeType? {   // lstat: a symlink reports as a symlink
+    (try? FileManager.default.attributesOfItem(atPath: p))?[.type] as? FileAttributeType
+}
+
+/// The real path that clearing temp child `u` may touch, or nil = never offer or delete it.
+/// Plain children: themselves. Symlinks can point at anything (a project, home, a whole disk),
+/// so only one shape is accepted: "opencode" moved to a folder of the same name on another
+/// disk, outside home. Checked when scanning and again right before deleting.
+func tempTarget(_ u: URL, volumes: String = "/Volumes") -> String? {
+    guard let real = realPath(u.path) else { return nil }
+    switch fileType(u.path) {
+    case .typeDirectory?, .typeRegular?: return real
+    case .typeSymbolicLink?:
+        guard u.lastPathComponent == "opencode", (real as NSString).lastPathComponent == "opencode",
+              fileType(real) == .typeDirectory, let vols = realPath(volumes), let h = realPath(home.path),
+              real.hasPrefix(vols + "/"), real != h, !real.hasPrefix(h + "/"),
+              real.dropFirst(vols.count + 1).contains("/")      // not the disk itself
+        else { return nil }
+        return real
+    default: return nil
+    }
+}
+
+/// Children of the temp dir over `minBytes`, with last-modified time and, for a symlink, its target.
+func tempItems(in root: URL, locked: [String] = [], minBytes: Int64 = 100_000_000, volumes: String = "/Volumes") -> [CacheItem] {
+    let fm = FileManager.default
+    return ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).compactMap { u in
+        let n = u.lastPathComponent
+        guard let target = tempTarget(u, volumes: volumes), let a = try? fm.attributesOfItem(atPath: target) else {
+            // an opencode link we will not clear: say why, no button. Other links stay hidden.
+            guard n == "opencode", let dest = try? fm.destinationOfSymbolicLink(atPath: u.path) else { return nil }
+            return CacheItem(id: u.path, name: "OpenCode temp clones",
+                             detail: (realPath(u.path) == nil ? "Broken link (disk not connected?): " : "Not cleared here, links to ") + dest,
+                             appPath: nil, url: u, bytes: -1, protected: true, kind: .temp(target: dest), category: cTemp)
+        }
+        let bytes = tempSize(target)
+        guard bytes > minBytes else { return nil }
+        var detail = "Modified"
+        if let d = a[.modificationDate] as? Date {
+            detail += " " + d.formatted(.relative(presentation: .named).locale(Locale(identifier: "en")))
+        }
+        if fileType(u.path) == .typeSymbolicLink, let vols = realPath(volumes) {
+            let disk = target.dropFirst(vols.count + 1).prefix { $0 != "/" }
+            detail += " · on \(disk): \(target)"
+        }
+        return CacheItem(id: u.path, name: n == "opencode" ? "OpenCode temp clones" : n, detail: detail, appPath: nil,
+                         url: u, bytes: bytes, protected: locked.contains { !$0.isEmpty && n.lowercased().contains($0) },
+                         kind: .temp(target: target), category: cTemp)
+    }
+}
+
+/// dirSize for a folder, own size for a single file, 0 if gone.
+func tempSize(_ path: String) -> Int64 {
+    let u = URL(fileURLWithPath: path)
+    if fileType(path) == .typeDirectory { return dirSize(u) }
+    return Int64((try? u.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0)
+}
+
+/// True if the folder or anything inside it (hidden files, .git and node_modules included)
+/// changed after `cutoff`. The folder's own mtime is not enough: editing a nested file does
+/// not change it. Anything unreadable counts as touched, so it is kept.
+func touched(_ dir: URL, after cutoff: Date) -> Bool {
+    var failed = false
+    let key: Set<URLResourceKey> = [.contentModificationDateKey]
+    guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: Array(key), options: [],
+                                                 errorHandler: { _, _ in failed = true; return false }) else { return true }
+    func recent(_ u: URL) -> Bool {
+        guard let d = (try? u.resourceValues(forKeys: key))?.contentModificationDate else { return true }
+        return d > cutoff
+    }
+    if recent(dir) { return true }
+    for case let f as URL in e where recent(f) { return true }
+    return failed
+}
+
+/// Subfolders of `target` with nothing changed for `days`. Used for the confirm text and the delete.
+func oldClones(in target: String, days: Int, now: Date = Date()) -> [URL] {
+    // at least a full day, and never anything from today (a DST day can be 25 h long)
+    let cutoff = min(now.addingTimeInterval(-Double(max(1, days)) * 86400), Calendar.current.startOfDay(for: now))
+    let all = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: target), includingPropertiesForKeys: nil)) ?? []
+    // real folders only: loose files and symlinks are not clones
+    return all.filter { fileType($0.path) == .typeDirectory && !touched($0, after: cutoff) }
+}
+
+/// Clear one temp item. `target` is the path the user confirmed: if the link now points
+/// somewhere else, or its disk is gone, nothing is deleted. A link and its target folder
+/// always stay (only the contents go); a plain folder or file is removed.
+func clearTemp(_ u: URL, target: String, olderThan days: Int?, now: Date = Date(), volumes: String = "/Volumes") {
+    guard tempTarget(u, volumes: volumes) == target else { return }
+    if let days { oldClones(in: target, days: days, now: now).forEach(removeForced) }
+    else if fileType(u.path) == .typeSymbolicLink { clearContents(URL(fileURLWithPath: target)) }
+    else { removeForced(u) }
+}
+
+/// removeItem, retried after fixing read-only folders.
+func removeForced(_ u: URL) {
+    if (try? FileManager.default.removeItem(at: u)) == nil {
+        makeWritable(u); try? FileManager.default.removeItem(at: u)
+    }
+}
+
 // MARK: clearing
 
 func clear(_ it: CacheItem) {
@@ -427,9 +554,9 @@ func clear(_ it: CacheItem) {
         // one by one: a busy snapshot (backup running) fails alone, the rest still go
         for d in dates { _ = run(["/usr/bin/tmutil", "deletelocalsnapshots", d], timeout: 300) }
     case .wholeDir:
-        if (try? FileManager.default.removeItem(at: it.url)) == nil {
-            makeWritable(it.url); try? FileManager.default.removeItem(at: it.url)
-        }
+        removeForced(it.url)
+    case .temp(let target, let days):
+        clearTemp(it.url, target: target, olderThan: days)
     case .folder:
         clearContents(it.url)
     }
@@ -452,6 +579,7 @@ func clearContents(_ url: URL) {
 /// Add owner write bit to dirs we own so their contents can be removed.
 func makeWritable(_ url: URL) {
     let fm = FileManager.default
+    guard fileType(url.path) != .typeSymbolicLink else { return }   // never chmod through a link
     func fix(_ p: String) {
         guard let a = try? fm.attributesOfItem(atPath: p),
               a[.type] as? FileAttributeType == .typeDirectory,

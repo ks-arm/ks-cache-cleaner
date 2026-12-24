@@ -1,5 +1,5 @@
 // sources: Scan.swift
-// Risk guard: Trash, Time Machine snapshots, Xcode Archives, Docker volumes and
+// Risk guard: Trash, temp folders, Time Machine snapshots, Xcode Archives, Docker volumes and
 // locked/protected items must NEVER be selected by "Clear all", group Clear or
 // auto-clean, no matter which toggles are on. node_modules is bulk-protected too;
 // auto-clean may only take it behind the explicit "node_modules of old projects"
@@ -26,6 +26,10 @@ import Foundation
                                     kind: .folder, detail: "Old app archives")),
             ("Docker volumes", item("docker:Local Volumes", "Docker unused volumes",
                                     kind: .command(["/usr/bin/docker"]), protected: true)),
+            ("Temp folder", item("/tmp/kscc-test/T/opencode", "OpenCode temp clones",
+                                 kind: .temp(target: "/tmp/kscc-test/T/opencode"))),
+            ("Temp folder, old clones", item("/tmp/kscc-test/T/opencode2", "OpenCode temp clones",
+                                             kind: .temp(target: "/tmp/kscc-test/T/opencode2", olderThan: 1))),
         ]
 
         // 1) never in "Clear all" / group Clear (bulk)

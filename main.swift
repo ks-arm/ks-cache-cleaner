@@ -14,6 +14,9 @@ import UserNotifications
     @Published var busy = false
     @Published var scanningExtras = false
     @Published var confirm = false
+    @Published var confirmTemp: CacheItem?     // temp folder waiting for the inline confirm
+    // old clones for the confirm text, nil = still counting (@State needs full Xcode to build)
+    @Published var oldCount: (count: Int, bytes: Int64)?
     @Published var history: [HistoryEntry] = loadHistory()
     @Published var update: Release?
     @Published var updateMsg = ""
@@ -99,7 +102,9 @@ import UserNotifications
             let r = scan(o)
             await MainActor.run { self.items = r; self.updateDisk(); self.busy = false; self.scanningExtras = true }
             let x = scanExtras(o)
-            let after = Dictionary((r + x).map { ($0.id, $0.bytes) }, uniquingKeysWith: { a, _ in a })
+            var after = Dictionary((r + x).map { ($0.id, $0.bytes) }, uniquingKeysWith: { a, _ in a })
+            // temp items under the 100 MB listing limit drop out of the scan: measure what is left
+            for it in sel { if case .temp(let t, _) = it.kind { after[it.id] = tempSize(t) } }
             let freed = trashFreed + sel.reduce(0) { $0 + max(0, $1.bytes - max(0, after[$1.id] ?? 0)) }
             await MainActor.run {
                 self.extras = x; self.scanningExtras = false; self.extrasAt = Date()
@@ -195,7 +200,7 @@ struct Panel: View {
                         }
                     }
                     if m.scanningExtras {
-                        Text("Scanning old projects, Docker, Homebrew…").font(.caption).foregroundStyle(.secondary)
+                        Text("Scanning old projects, Docker, Homebrew, temp folders…").font(.caption).foregroundStyle(.secondary)
                             .padding(.top, 8)
                     }
                 }
@@ -213,8 +218,10 @@ struct Panel: View {
                 Text(line).font(.caption).foregroundStyle(.secondary)
             }
             // inline confirm: a modal .alert steals focus and closes the menu bar panel
-            if m.confirm {
-                Text("Clear all caches (\(fmt(m.clearable)))? Apps re-download what they need. Trash, Docker, old projects, Xcode Archives, Time Machine snapshots and locked items are skipped.")
+            if let it = m.confirmTemp {
+                TempConfirm(m: m, p: m.p, it: it)
+            } else if m.confirm {
+                Text("Clear all caches (\(fmt(m.clearable)))? Apps re-download what they need. Trash, Docker, old projects, temp folders, Xcode Archives, Time Machine snapshots and locked items are skipped.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Cancel") { m.confirm = false }
@@ -234,7 +241,55 @@ struct Panel: View {
         }
         .padding(12)
         .frame(width: 460)
-        .onAppear { m.confirm = false; m.refresh() }
+        .onAppear { m.confirm = false; m.confirmTemp = nil; m.refresh() }
+    }
+}
+
+/// Inline confirm for one temp folder: names the real path, warns about running jobs.
+struct TempConfirm: View {
+    @ObservedObject var m: Model
+    @ObservedObject var p: Prefs
+    let it: CacheItem
+    var oldText: String {
+        guard let o = m.oldCount else { return "counting…" }
+        return o.count == 0 ? "none" : "\(o.count) clone\(o.count == 1 ? "" : "s"), \(fmt(o.bytes))"
+    }
+    var body: some View {
+        if case .temp(let target, _) = it.kind {
+            Text("Delete \(fileType(target) == .typeDirectory ? "everything in " : "")\(target) (\(fmt(it.bytes)))? This cannot be undone. A running job may be using it: finish or stop it first.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if it.url.lastPathComponent == "opencode" {
+                HStack {
+                    Stepper("Or only clones untouched for \(p.tempCloneDays) day\(p.tempCloneDays == 1 ? "" : "s") (\(oldText))",
+                            value: $p.tempCloneDays, in: 1...90).font(.caption)
+                    Spacer()
+                    Button("Delete old clones") { go(.temp(target: target, olderThan: p.tempCloneDays)) }
+                        .disabled(m.busy || (m.oldCount?.count ?? 0) == 0)
+                        .help("Keeps every clone with any file changed in that time, and anything from today")
+                }
+                .task(id: p.tempCloneDays) {
+                    m.oldCount = nil
+                    let days = p.tempCloneDays
+                    let r = await Task.detached { () -> (count: Int, bytes: Int64) in
+                        let c = oldClones(in: target, days: days)
+                        return (c.count, c.reduce(0) { $0 + dirSize($1) })
+                    }.value
+                    if !Task.isCancelled { m.oldCount = r }   // days changed meanwhile: a newer count is running
+                }
+            }
+            HStack {
+                Button("Cancel") { m.confirmTemp = nil }
+                Spacer()
+                Button("Delete all") { go(it.kind) }
+                    .buttonStyle(.borderedProminent).tint(.red).disabled(m.busy)
+            }
+        }
+    }
+    func go(_ k: Kind) {
+        var sel = it
+        sel.kind = k
+        m.confirmTemp = nil
+        m.perform([sel])
     }
 }
 
@@ -294,7 +349,7 @@ struct Row: View {
     var button: String {
         switch it.kind {
         case .trash: return "Empty"
-        case .wholeDir, .snapshots: return "Delete"
+        case .wholeDir, .snapshots, .temp: return "Delete"
         case .folder, .command: return "Clear"
         }
     }
@@ -332,12 +387,15 @@ struct Row: View {
                 Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 56)
                     .accessibilityHidden(true)   // "locked" is said in rowLabel
             } else {
-                Button(button) { m.perform([it]) }.controlSize(.small).frame(width: 56).disabled(m.busy)
+                Button(button) {
+                    if case .temp = it.kind { m.confirm = false; m.confirmTemp = it } else { m.perform([it]) }
+                }
+                .controlSize(.small).frame(width: 56).disabled(m.busy)
                     .accessibilityLabel("\(button) \(it.name)")   // e.g. "Clear Google Chrome"
             }
         }
         .padding(.vertical, 2)
-        .help(it.id)
+        .help(it.category == cTemp ? "\(it.id)\n\(it.detail)" : it.id)   // temp: detail holds the link target
         .contextMenu {
             if isFolder {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([it.url]) }
@@ -461,7 +519,7 @@ struct SettingsView: View {
                 Toggle("Homebrew cleanup", isOn: $p.autoBrew)
                 Toggle("Docker unused images, build cache, stopped containers", isOn: $p.autoDocker)
                 Toggle("node_modules of old projects", isOn: $p.autoNode)
-                Text("Trash, Xcode Archives, Docker volumes, Time Machine snapshots and locked items are never auto-cleared.")
+                Text("Trash, temp folders, Xcode Archives, Docker volumes, Time Machine snapshots and locked items are never auto-cleared.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

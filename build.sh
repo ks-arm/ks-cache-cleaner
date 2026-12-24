@@ -23,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>NSAppleEventsUsageDescription</key><string>Used to empty the Trash via Finder.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Used to measure and clear temp folders that were moved to another disk.</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

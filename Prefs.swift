@@ -13,6 +13,7 @@ let ud = UserDefaults.standard
     @Published var scanNode: Bool { didSet { ud.set(scanNode, forKey: "scanNode") } }
     @Published var checkUpdates: Bool { didSet { ud.set(checkUpdates, forKey: "checkUpdates") } }
     @Published var groupOpen: [String: Bool] { didSet { ud.set(groupOpen, forKey: "groupOpen") } }  // collapsed state per group
+    @Published var tempCloneDays: Int { didSet { ud.set(tempCloneDays, forKey: "tempCloneDays") } }  // "older than N days" for opencode clones
     // auto-clean
     @Published var autoMode: String { didSet { ud.set(autoMode, forKey: "autoMode") } }   // off / daily / weekly
     @Published var autoWhenFull: Bool { didSet { ud.set(autoWhenFull, forKey: "autoWhenFull") } }
@@ -28,6 +29,7 @@ let ud = UserDefaults.standard
         lockedText = ud.string(forKey: "locked") ?? "openbot, claude, anthropic"
         nodeRoots = ud.stringArray(forKey: "nodeRoots") ?? [home.path]
         nodeAgeDays = ud.object(forKey: "nodeAgeDays") as? Int ?? 30
+        tempCloneDays = ud.object(forKey: "tempCloneDays") as? Int ?? 1
         scanNode = ud.object(forKey: "scanNode") as? Bool ?? true
         checkUpdates = ud.object(forKey: "checkUpdates") as? Bool ?? true
         groupOpen = ud.dictionary(forKey: "groupOpen") as? [String: Bool] ?? [:]
