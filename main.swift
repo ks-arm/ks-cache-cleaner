@@ -16,7 +16,8 @@ import UserNotifications
     @Published var confirm = false
     @Published var confirmTemp: CacheItem?     // temp folder waiting for the inline confirm
     // old clones for the confirm text, nil = still counting (@State needs full Xcode to build)
-    @Published var oldCount: (count: Int, bytes: Int64)?
+    @Published var oldCount: (names: [String], bytes: Int64)?
+    @Published var notice: String?             // a delete that did not happen, shown under the list
     @Published var history: [HistoryEntry] = loadHistory()
     @Published var update: Release?
     @Published var updateMsg = ""
@@ -93,7 +94,9 @@ import UserNotifications
         let o = p.opts
         Task.detached {
             var trashFreed: Int64 = 0
+            var skipped = Set<String>()   // temp items whose disk is gone or link moved since the confirm
             for it in sel {
+                if case .temp(let t, _) = it.kind, tempTarget(it.url) != t { skipped.insert(it.id); continue }
                 if it.bytes < 0 {
                     // size unknown (Trash without Full Disk Access, TM snapshots): measure free space around it
                     let before = diskStats().0; clear(it); trashFreed = max(0, diskStats().0 - before)
@@ -104,11 +107,15 @@ import UserNotifications
             let x = scanExtras(o)
             var after = Dictionary((r + x).map { ($0.id, $0.bytes) }, uniquingKeysWith: { a, _ in a })
             // temp items under the 100 MB listing limit drop out of the scan: measure what is left
-            for it in sel { if case .temp(let t, _) = it.kind { after[it.id] = tempSize(t) } }
+            // a skipped one freed nothing (its path may be gone, which would measure as 0 = all freed)
+            for it in sel { if case .temp(let t, _) = it.kind { after[it.id] = skipped.contains(it.id) ? it.bytes : tempSize(t) } }
             let freed = trashFreed + sel.reduce(0) { $0 + max(0, $1.bytes - max(0, after[$1.id] ?? 0)) }
+            let gone = skipped
             await MainActor.run {
                 self.extras = x; self.scanningExtras = false; self.extrasAt = Date()
-                self.record(sel, freed: freed, auto: auto)
+                if !gone.isEmpty { self.notice = "Not deleted: the disk is disconnected or the folder changed." }
+                let done = sel.filter { !gone.contains($0.id) }
+                if !done.isEmpty { self.record(done, freed: freed, auto: auto) }
             }
         }
     }
@@ -120,6 +127,9 @@ import UserNotifications
         saveHistory(history)
         if auto { notify("Auto-clean freed \(fmt(freed))", what) }
     }
+
+    /// Its size comes from the slow scan that is still re-running after a delete: do not act on old numbers.
+    func stale(_ it: CacheItem) -> Bool { busy || (scanningExtras && extras.contains { $0.id == it.id }) }
 
     func setLogin(_ v: Bool) { LoginItem.set(v); loginOn = LoginItem.on }
 
@@ -214,6 +224,9 @@ struct Panel: View {
                 }
                 .buttonStyle(.link)
             }
+            if let n = m.notice {
+                Label(n, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            }
             if let line = freedLine(m.history) {
                 Text(line).font(.caption).foregroundStyle(.secondary)
             }
@@ -241,7 +254,7 @@ struct Panel: View {
         }
         .padding(12)
         .frame(width: 460)
-        .onAppear { m.confirm = false; m.confirmTemp = nil; m.refresh() }
+        .onAppear { m.confirm = false; m.confirmTemp = nil; m.notice = nil; m.refresh() }
     }
 }
 
@@ -252,36 +265,55 @@ struct TempConfirm: View {
     let it: CacheItem
     var oldText: String {
         guard let o = m.oldCount else { return "counting…" }
-        return o.count == 0 ? "none" : "\(o.count) clone\(o.count == 1 ? "" : "s"), \(fmt(o.bytes))"
+        return o.names.isEmpty ? "none" : "\(o.names.count) clone\(o.names.count == 1 ? "" : "s"), \(fmt(o.bytes))"
+    }
+    /// The folders "Delete old clones" would remove, by name (a count alone hides what goes).
+    var oldNames: String? {
+        guard let n = m.oldCount?.names, !n.isEmpty else { return nil }
+        return n.prefix(5).joined(separator: ", ") + (n.count > 5 ? " +\(n.count - 5) more" : "")
     }
     var body: some View {
         if case .temp(let target, _) = it.kind {
-            Text("Delete \(fileType(target) == .typeDirectory ? "everything in " : "")\(target) (\(fmt(it.bytes)))? This cannot be undone. A running job may be using it: finish or stop it first.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if it.url.lastPathComponent == "opencode" {
+            let type = fileType(it.url.path)
+            let isClones = it.url.lastPathComponent == "opencode"
+            let what = type == .typeSymbolicLink ? "everything in " : type == .typeDirectory ? "the folder " : ""
+            // primary color: this is the warning, not a footnote
+            Text("Delete \(what)\(target) (\(fmt(it.bytes)))? This cannot be undone. A running job may be using it: finish or stop it first.")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+            if isClones {
                 HStack {
                     Stepper("Or only clones untouched for \(p.tempCloneDays) day\(p.tempCloneDays == 1 ? "" : "s") (\(oldText))",
                             value: $p.tempCloneDays, in: 1...90).font(.caption)
                     Spacer()
-                    Button("Delete old clones") { go(.temp(target: target, olderThan: p.tempCloneDays)) }
-                        .disabled(m.busy || (m.oldCount?.count ?? 0) == 0)
-                        .help("Keeps every clone with any file changed in that time, and anything from today")
                 }
                 .task(id: p.tempCloneDays) {
                     m.oldCount = nil
                     let days = p.tempCloneDays
-                    let r = await Task.detached { () -> (count: Int, bytes: Int64) in
-                        let c = oldClones(in: target, days: days)
-                        return (c.count, c.reduce(0) { $0 + dirSize($1) })
+                    let r = await Task.detached { () -> (names: [String], bytes: Int64) in
+                        let c = Array(oldClones(in: target, days: days))
+                        return (c.map(\.lastPathComponent).sorted(), c.reduce(0) { $0 + dirSize($1) })
                     }.value
                     if !Task.isCancelled { m.oldCount = r }   // days changed meanwhile: a newer count is running
+                }
+                if let n = oldNames {
+                    Text(n).font(.caption2).foregroundStyle(.secondary).lineLimit(2).truncationMode(.tail)
+                        .accessibilityLabel("Old clones: \(n)")
                 }
             }
             HStack {
                 Button("Cancel") { m.confirmTemp = nil }
                 Spacer()
-                Button("Delete all") { go(it.kind) }
-                    .buttonStyle(.borderedProminent).tint(.red).disabled(m.busy)
+                if isClones {
+                    // the safer choice is the default; "Delete all" stays a plain button
+                    Button("Delete all") { go(it.kind) }.foregroundStyle(.red).disabled(m.stale(it))
+                    Button("Delete old clones") { go(.temp(target: target, olderThan: p.tempCloneDays)) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(m.stale(it) || (m.oldCount?.names.isEmpty ?? true))
+                        .help("Keeps every clone with any file changed in that time, and anything from today")
+                } else {
+                    Button(type == .typeRegular ? "Delete" : "Delete all") { go(it.kind) }
+                        .buttonStyle(.borderedProminent).tint(.red).disabled(m.stale(it))
+                }
             }
         }
     }
@@ -328,7 +360,7 @@ struct GroupHeader: View {
             // pressable action must be re-exposed for VoiceOver (VO+Space)
             .accessibilityAction { m.toggle(g.id) }
             if gb.count > 1 {
-                Button("Clear") { m.perform(gb) }.controlSize(.small).frame(width: 56).disabled(m.busy)
+                Button("Clear") { m.perform(gb) }.controlSize(.small).frame(width: 56).disabled(gb.contains(where: m.stale))
                     .accessibilityLabel("Clear \(g.id)")
                     .help("Clear \(gb.count) items in \(g.id)")   // also documents what a collapsed group's Clear touches
             } else {
@@ -384,18 +416,19 @@ struct Row: View {
                 .fontWeight(it.bytes >= 1_000_000_000 ? .semibold : .regular)
                 .accessibilityHidden(true)   // already read inside rowLabel
             if it.protected {
-                Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 56)
-                    .accessibilityHidden(true)   // "locked" is said in rowLabel
+                Image(systemName: isUnclearableLink(it) ? "exclamationmark.triangle" : "lock.fill")
+                    .foregroundStyle(.secondary).frame(width: 56)
+                    .accessibilityHidden(true)   // "locked" / "not cleared here" is said in rowLabel
             } else {
                 Button(button) {
                     if case .temp = it.kind { m.confirm = false; m.confirmTemp = it } else { m.perform([it]) }
                 }
-                .controlSize(.small).frame(width: 56).disabled(m.busy)
+                .controlSize(.small).frame(width: 56).disabled(m.stale(it))
                     .accessibilityLabel("\(button) \(it.name)")   // e.g. "Clear Google Chrome"
             }
         }
         .padding(.vertical, 2)
-        .help(it.category == cTemp ? "\(it.id)\n\(it.detail)" : it.id)   // temp: detail holds the link target
+        .help({ if case .temp(let t, _) = it.kind { return "\(it.id)\n→ \(t)\n\(it.detail)" }; return it.id }())
         .contextMenu {
             if isFolder {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([it.url]) }

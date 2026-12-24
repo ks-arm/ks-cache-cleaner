@@ -175,6 +175,9 @@ import Foundation
                "labels FAIL: row label must contain the size")
         assert(rowLabel(grpItem("l1", category: lock, protected: true, bytes: 2_000_000_000)).hasSuffix(", locked"),
                "labels FAIL: protected row must say locked")
+        let link = rowLabel(grpItem("oc", category: cTemp, protected: true, bytes: -1))
+        assert(link.hasSuffix(", not cleared here") && !link.contains("locked"),
+               "labels FAIL: a broken temp link is not 'locked'")
         assert(rowLabel(with(bytes: -1, bulkItem("/tmp/kscc-test/u", "Unknown", kind: .folder))).contains("size unknown"),
                "labels FAIL: unknown size must say so")
         assert(rowLabel(with(bytes: 0, bulkItem("/tmp/kscc-test/z", "Zero", kind: .folder))).contains("0 KB"),

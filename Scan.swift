@@ -124,9 +124,12 @@ func groupIsOpen(_ id: String, state: [String: Bool]) -> Bool { state[id] ?? (id
 /// VoiceOver text for one row: name + size, "+ locked" for protected items.
 func rowLabel(_ it: CacheItem) -> String {
     var s = "\(it.name), \(it.bytes < 0 ? "size unknown" : fmt(it.bytes))"
-    if it.protected { s += ", locked" }
+    if isUnclearableLink(it) { s += ", not cleared here" } else if it.protected { s += ", locked" }
     return s
 }
+
+/// A temp link shown only to say why it has no button (broken, or points somewhere unsafe).
+func isUnclearableLink(_ it: CacheItem) -> Bool { it.category == cTemp && it.protected && it.bytes < 0 }
 
 /// VoiceOver text for the whole menu bar item.
 func menuBarLabel(usedPct: Int, warn: Bool, update: String?) -> String {
@@ -420,8 +423,9 @@ func snapshotItem() -> CacheItem? {
 
 // MARK: temp folders
 
-/// Per-user temp dir (same as `getconf DARWIN_USER_TEMP_DIR`). Not $TMPDIR /
-/// temporaryDirectory: those can point at the shared /tmp when started from a shell.
+/// Per-user temp dir (same as `getconf DARWIN_USER_TEMP_DIR`), asked from macOS directly.
+/// $TMPDIR / temporaryDirectory only follow the environment the app was launched with, which
+/// a launcher or shell can change; this is the folder other apps (opencode) actually write to.
 /// `-kscc-temp-dir <path>` on the command line swaps in a fake folder for UI tests; read from
 /// the launch arguments only, so it can never stick as a saved setting.
 func userTempDir() -> URL? {
@@ -440,6 +444,14 @@ func realPath(_ p: String) -> String? {
     return String(cString: r)
 }
 
+/// A disk, disk image or network share is mounted here. A recursive delete that STARTS on it would
+/// erase that disk (it only stops at mounts further down). Cannot tell = treat as one.
+func isMountPoint(_ u: URL) -> Bool {
+    var a = stat(), b = stat()
+    guard lstat(u.path, &a) == 0, stat(u.deletingLastPathComponent().path, &b) == 0 else { return true }
+    return a.st_dev != b.st_dev
+}
+
 func fileType(_ p: String) -> FileAttributeType? {   // lstat: a symlink reports as a symlink
     (try? FileManager.default.attributesOfItem(atPath: p))?[.type] as? FileAttributeType
 }
@@ -451,7 +463,7 @@ func fileType(_ p: String) -> FileAttributeType? {   // lstat: a symlink reports
 func tempTarget(_ u: URL, volumes: String = "/Volumes") -> String? {
     guard let real = realPath(u.path) else { return nil }
     switch fileType(u.path) {
-    case .typeDirectory?, .typeRegular?: return real
+    case .typeDirectory?, .typeRegular?: return isMountPoint(u) ? nil : real
     case .typeSymbolicLink?:
         guard u.lastPathComponent == "opencode", (real as NSString).lastPathComponent == "opencode",
               fileType(real) == .typeDirectory, let vols = realPath(volumes), let h = realPath(home.path),
@@ -483,7 +495,7 @@ func tempItems(in root: URL, locked: [String] = [], minBytes: Int64 = 100_000_00
         }
         if fileType(u.path) == .typeSymbolicLink, let vols = realPath(volumes) {
             let disk = target.dropFirst(vols.count + 1).prefix { $0 != "/" }
-            detail += " · on \(disk): \(target)"
+            detail += " · on \(disk)"   // full path is on hover
         }
         return CacheItem(id: u.path, name: n == "opencode" ? "OpenCode temp clones" : n, detail: detail, appPath: nil,
                          url: u, bytes: bytes, protected: locked.contains { !$0.isEmpty && n.lowercased().contains($0) },
@@ -503,25 +515,28 @@ func tempSize(_ path: String) -> Int64 {
 /// not change it. Anything unreadable counts as touched, so it is kept.
 func touched(_ dir: URL, after cutoff: Date) -> Bool {
     var failed = false
-    let key: Set<URLResourceKey> = [.contentModificationDateKey]
+    let key: Set<URLResourceKey> = [.contentModificationDateKey, .attributeModificationDateKey]
     guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: Array(key), options: [],
                                                  errorHandler: { _, _ in failed = true; return false }) else { return true }
     func recent(_ u: URL) -> Bool {
-        guard let d = (try? u.resourceValues(forKeys: key))?.contentModificationDate else { return true }
-        return d > cutoff
+        guard let v = try? u.resourceValues(forKeys: key), let m = v.contentModificationDate,
+              let c = v.attributeModificationDate else { return true }
+        return max(m, c) > cutoff
     }
     if recent(dir) { return true }
     for case let f as URL in e where recent(f) { return true }
     return failed
 }
 
-/// Subfolders of `target` with nothing changed for `days`. Used for the confirm text and the delete.
-func oldClones(in target: String, days: Int, now: Date = Date()) -> [URL] {
+/// Children of `target` that may go in "Delete old clones": real folders, not a mounted disk, not
+/// OpenCode's own `images` output, nothing changed for `days`. LAZY on purpose: when deleting, each
+/// folder is checked right before it goes, so one that a job picked up meanwhile is kept.
+func oldClones(in target: String, days: Int, now: Date = Date()) -> LazyFilterSequence<[URL]> {
     // at least a full day, and never anything from today (a DST day can be 25 h long)
     let cutoff = min(now.addingTimeInterval(-Double(max(1, days)) * 86400), Calendar.current.startOfDay(for: now))
     let all = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: target), includingPropertiesForKeys: nil)) ?? []
-    // real folders only: loose files and symlinks are not clones
-    return all.filter { fileType($0.path) == .typeDirectory && !touched($0, after: cutoff) }
+    return all.lazy.filter { fileType($0.path) == .typeDirectory && !isMountPoint($0)
+        && $0.lastPathComponent != "images" && !touched($0, after: cutoff) }
 }
 
 /// Clear one temp item. `target` is the path the user confirmed: if the link now points
@@ -529,13 +544,14 @@ func oldClones(in target: String, days: Int, now: Date = Date()) -> [URL] {
 /// always stay (only the contents go); a plain folder or file is removed.
 func clearTemp(_ u: URL, target: String, olderThan days: Int?, now: Date = Date(), volumes: String = "/Volumes") {
     guard tempTarget(u, volumes: volumes) == target else { return }
-    if let days { oldClones(in: target, days: days, now: now).forEach(removeForced) }
+    if let days { for c in oldClones(in: target, days: days, now: now) { removeForced(c) } }
     else if fileType(u.path) == .typeSymbolicLink { clearContents(URL(fileURLWithPath: target)) }
     else { removeForced(u) }
 }
 
 /// removeItem, retried after fixing read-only folders.
 func removeForced(_ u: URL) {
+    guard !isMountPoint(u) else { return }
     if (try? FileManager.default.removeItem(at: u)) == nil {
         makeWritable(u); try? FileManager.default.removeItem(at: u)
     }
@@ -568,7 +584,7 @@ func clearContents(_ url: URL) {
     var isDir: ObjCBool = false
     guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
     if !isDir.boolValue { try? fm.removeItem(at: url); return }
-    for c in (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? [] {
+    for c in (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? [] where !isMountPoint(c) {
         if (try? fm.removeItem(at: c)) == nil {
             makeWritable(c)          // read-only dirs (e.g. DotSlash-extracted .app) block deletion
             try? fm.removeItem(at: c) // in-use / SIP-protected files still fail silently
