@@ -78,6 +78,7 @@ import Foundation
             try file("T/tmp.AbC123/projects/a")
             for it in tempItems(in: p("T"), minBytes: 100_000, volumes: vols) where it.url.lastPathComponent == "tmp.AbC123" { clear(it) }
             check(exists("T/tmp.AbC123/projects/a"), "a disk mounted on a temp folder must not be erased")
+            check(tempTarget(p("T/tmp.AbC123"), volumes: vols) == nil, "a disk mounted on a temp folder must not be offered")
         }
         try mounted(img, at: "\(s)/mnt") {
             try file("\(s)/mnt/projects/b")
@@ -90,6 +91,28 @@ import Foundation
             clearContents(p("Caches/com.example.app"))
             check(exists("Caches/com.example.app/mnt/projects/c"), "Clear all / auto-clean must not erase a disk mounted inside a cache folder")
             check(!exists("Caches/com.example.app/junk"), "control: normal cache files are still cleared")
+        }
+        try mounted(img, at: "Caches/com.example.disk") {
+            try file("Caches/com.example.disk/projects/d")
+            clearContents(p("Caches/com.example.disk"))
+            check(exists("Caches/com.example.disk/projects/d"), "a disk mounted ON a cache folder must not be erased")
+            try fm.createSymbolicLink(at: p("Caches/linked"), withDestinationURL: p("Caches/com.example.disk"))
+            clearContents(p("Caches/linked"))
+            check(exists("Caches/com.example.disk/projects/d"), "a cache folder that links to a whole disk must not erase it")
+        }
+        try mounted(img, at: "Volumes/Disk3/x/opencode") {
+            try fm.removeItem(at: oc); try fm.createSymbolicLink(at: oc, withDestinationURL: p("Volumes/Disk3/x/opencode"))
+            check(tempTarget(oc, volumes: vols) == nil, "a link to a whole disk mounted as opencode must be refused")
+        }
+        try mounted(img, at: "T/deep/a/b") {
+            try file("T/deep/a/b/projects/e")
+            removeForced(p("T/deep"))
+            check(exists("T/deep/a/b/projects/e"), "a disk mounted further down must not be erased")
+        }
+        try mounted(img, at: "Caches/com.example.deep/a/b") {
+            try file("Caches/com.example.deep/a/b/projects/f")
+            clearContents(p("Caches/com.example.deep"))
+            check(exists("Caches/com.example.deep/a/b/projects/f"), "a disk mounted further down in a cache must not be erased")
         }
         makeWritable(base); try? fm.removeItem(at: base)
         print(failed == 0 ? "temp_folders_safety OK" : "temp_folders_safety FAIL: \(failed) unsafe"); exit(failed == 0 ? 0 : 1)

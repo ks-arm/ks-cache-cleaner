@@ -47,6 +47,24 @@ import Foundation
         check(names(list()) == ["big", "big.bin", "claude-x"], "scan must list only children over the limit")
         check(tempItems(in: T, volumes: vols).isEmpty, "default limit is 100 MB")
         check(list(["claude"]).filter(\.protected).map(\.name) == ["claude-x"], "locked words must lock temp folders")
+        check(list(["claude"]).filter(\.protected).allSatisfy { !$0.badLink && rowLabel($0).hasSuffix(", locked") }, "a locked temp folder still says locked")
+
+        // the row shows the newest change inside, not the folder's own old date
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: T.appendingPathComponent("big").path)
+        try fm.setAttributes([.modificationDate: now], ofItemAtPath: T.appendingPathComponent("big/a").path)
+        check(lastChange(T.appendingPathComponent("big").path) == now, "row date must be the newest change inside")
+
+        // confirm text: a file is not called a folder
+        func ask(_ n: String) -> String { tempConfirmText(T.appendingPathComponent(n), target: T.appendingPathComponent(n).path, bytes: 1) }
+        check(ask("big").hasPrefix("Delete the folder /") && ask("big.bin").hasPrefix("Delete /"), "confirm text: folder and file")
+
+        // -kscc-temp-dir: only an absolute, existing folder; anything else lists nothing
+        func arg(_ v: String) -> String? {
+            UserDefaults.standard.setVolatileDomain(["kscc-temp-dir": v], forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain) }
+            return userTempDir()?.path
+        }
+        check(arg(T.path) == T.path && arg("") == nil && arg("tests") == nil && arg(T.path + "/none") == nil, "bad -kscc-temp-dir must list nothing")
         check(list().allSatisfy { !isBulk($0) && category($0) == cTemp && $0.detail.hasPrefix("Modified ") }, "category, not bulk, mtime shown")
         check(orderedGroups(list()).map(\.id) == [cTemp], "group must be known to the panel")
         check(userTempDir().map { realPath($0.path)!.hasPrefix("/private/var/folders/") } == true, "real per-user temp dir")
@@ -59,7 +77,7 @@ import Foundation
         try file("Volumes/Disk/storage/opencode/x/a"); try file("Volumes/Disk/project/a"); try file("other/deep/down/below/opencode/a")
         try link("T/opencode", to: store); try link("T/project", to: base.appendingPathComponent("Volumes/Disk/project"))
         let l = list().first { $0.url.lastPathComponent == "opencode" }
-        check(l != nil && l!.detail.contains("on Disk: \(store.path)"), "link must show disk and target")
+        check(l != nil && l!.detail.hasSuffix(" · on Disk") && !l!.badLink, "link must show its disk, without a long path")
         check(!names(list()).contains("project"), "link to any other folder must not be offered")
         try link("T/other-name", to: store)
         check(tempTarget(T.appendingPathComponent("other-name"), volumes: vols) == nil, "must refuse any other link name")
@@ -69,15 +87,18 @@ import Foundation
             check(tempTarget(oc, volumes: vols) == nil, "must refuse link to \(bad.path)")
             let row = list().first { $0.url.lastPathComponent == "opencode" }
             check(row?.protected == true && row?.bytes == -1, "refused link must show without a button")
+            check(row!.badLink && rowLabel(row!).hasSuffix(", cannot be cleared"), "VoiceOver must not call a bad link locked")
             check(row!.detail.hasPrefix("Broken link") == (realPath(bad.path) == nil), "only a dead link reads as broken")
         }
         _ = try dir("Volumes/opencode"); try link("T/opencode", to: base.appendingPathComponent("Volumes/opencode"))
         check(tempTarget(oc, volumes: vols) == nil, "must refuse a whole disk named opencode")
 
-        // link changed or disk gone after the user confirmed: delete nothing
-        clearTemp(oc, target: store.path, olderThan: nil, volumes: vols)
-        try link("T/opencode", to: base.appendingPathComponent("missing"))
-        clearTemp(oc, target: store.path, olderThan: nil, volumes: vols)
+        // link changed or disk gone after the user confirmed: delete nothing, report nothing as freed
+        check(clearTemp(oc, target: store.path, olderThan: nil, volumes: vols) == .refused, "changed link must be reported")
+        try link("T/opencode", to: store)
+        try fm.moveItem(atPath: vols + "/Disk", toPath: vols + "/Gone")     // unplugged
+        check(clearTemp(oc, target: store.path, olderThan: nil, volumes: vols) == .refused, "unplugged disk must not count as freed")
+        try fm.moveItem(atPath: vols + "/Gone", toPath: vols + "/Disk")
         check(exists("Volumes/Disk/storage/opencode/x/a"), "changed link must delete nothing")
 
         // old clones only
@@ -101,7 +122,12 @@ import Foundation
         try age("other", hours: 72)
         _ = run(["/usr/bin/touch", "-h", "-t", "202001010000", base.appendingPathComponent("\(s)/linked").path])
         check(Set(oldClones(in: store.path, days: 1, now: now).map(\.lastPathComponent)) == ["old", "readonly"], "confirm count must match what is deleted")
-        clearTemp(oc, target: store.path, olderThan: 0, now: now, volumes: vols)   // 0 must act as 1
+        // a folder that was not in the confirm list stays, even when old
+        check(clearTemp(oc, target: store.path, olderThan: 1, names: ["nested"], now: now, volumes: vols) == .freed(0), "nothing listed is old: nothing freed")
+        check(exists("\(s)/old"), "a folder the user did not see must be kept")
+        // 0 must act as 1
+        let r = clearTemp(oc, target: store.path, olderThan: 0, names: ["old", "readonly", "nested"], now: now, volumes: vols)
+        guard case .freed(let b) = r, b >= 400 * 1024 else { return check(false, "freed size must be measured, got \(r)") }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
         for gone in ["old", "readonly"] { check(!exists("\(s)/\(gone)"), "\(gone) clone must be deleted") }
         for kept in ["nested", "fetched", "recent", "unreadable", "loose.txt", "linked"] { check(exists("\(s)/\(kept)"), "\(kept) must be kept") }
@@ -120,6 +146,7 @@ import Foundation
         check(exists("\(s)/dst"), "a clone touched today must survive on a 25-hour day")
 
         // full clear: contents go, the link and the target folder stay, links inside are not followed
+        check(tempConfirmText(oc, target: store.path, bytes: 1).hasPrefix("“Delete all” removes everything in \(store.path) ("), "confirm text: link")
         clearTemp(oc, target: store.path, olderThan: nil, volumes: vols)
         check(try fm.contentsOfDirectory(atPath: store.path).isEmpty, "target contents must be deleted")
         check(fileType(oc.path) == .typeSymbolicLink && exists(s), "link and target folder must stay")
