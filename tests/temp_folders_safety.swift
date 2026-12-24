@@ -27,6 +27,11 @@ import Foundation
     }
 
     static func main() throws {
+        // scan() below must only ever see a fake home; set before `home` is first read
+        setenv("CFFIXED_USER_HOME", p("home").path, 1)
+        try fm.createDirectory(at: p("home"), withIntermediateDirectories: true)
+        guard realPath(home.path) == p("home").path else { print("cannot fake the home folder"); exit(2) }
+
         let vols = p("Volumes").path, s = "Volumes/Disk/storage/opencode", target = p(s).path, oc = p("T/opencode")
         try file("\(s)/seed", kb: 1); try fm.createDirectory(at: p("T"), withIntermediateDirectories: true)
         try fm.createSymbolicLink(at: oc, withDestinationURL: p(s))
@@ -114,6 +119,52 @@ import Foundation
             clearContents(p("Caches/com.example.deep"))
             check(exists("Caches/com.example.deep/a/b/projects/f"), "a disk mounted further down in a cache must not be erased")
         }
+        try mounted(img, at: "proj/node_modules") {
+            try file("proj/node_modules/projects/h")
+            clear(CacheItem(id: "nm", name: "nm", detail: "", appPath: nil, url: p("proj/node_modules"), bytes: 1, protected: false, kind: .wholeDir))
+            check(exists("proj/node_modules/projects/h"), "a disk mounted on node_modules must not be erased")
+        }
+
+        // 6. clones that share files with each other (git clone from a local path hard-links them)
+        try? fm.removeItem(at: oc); try fm.createSymbolicLink(at: oc, withDestinationURL: p(s))
+        try file("\(s)/h0/.git/pack")
+        for i in 1...2 {
+            try fm.createDirectory(at: p("\(s)/h\(i)/.git"), withIntermediateDirectories: true)
+            try fm.linkItem(at: p("\(s)/h0/.git/pack"), to: p("\(s)/h\(i)/.git/pack"))
+        }
+        usleep(50_000); let cut = Date(); usleep(50_000)      // the clones are older than `cut`, the delete is newer
+        clearTemp(oc, target: target, olderThan: 2, now: cut.addingTimeInterval(2 * 86400), volumes: vols)
+        check((0...2).allSatisfy { !exists("\(s)/h\($0)") }, "deleting one clone must not make clones that share its files look used")
+
+        // 7. exFAT has no change time, only a creation time
+        let ex = p("ex.dmg").path
+        _ = run(["/usr/bin/hdiutil", "create", "-size", "20m", "-fs", "ExFAT", "-volname", "KSCCEX", "-quiet", ex], timeout: 60)
+        try mounted(ex, at: "Volumes/Ex") {
+            try fm.createDirectory(at: p("Volumes/Ex/opencode"), withIntermediateDirectories: true)
+            _ = run(["/usr/bin/tar", "-C", p("Volumes/Ex/opencode").path, "-xf", p("r.tar").path], timeout: 30)
+            check(exists("Volumes/Ex/opencode/repo/sub/f") && oldClones(in: p("Volumes/Ex/opencode").path, days: 1).isEmpty,
+                  "a folder extracted today on an exFAT disk must be kept")
+        }
+
+        // 8. home on another disk: a link into it is refused even when the folder is called opencode
+        try file("home/work/opencode/i"); try fm.removeItem(at: oc); try fm.createSymbolicLink(at: oc, withDestinationURL: p("home/work/opencode"))
+        check(tempTarget(oc, volumes: base.path) == nil, "a link into the home folder must be refused")
+        try fm.removeItem(at: oc); try fm.createSymbolicLink(at: oc, withDestinationURL: p(s))
+        check(tempTarget(oc, volumes: base.path) == target, "control: the same link outside home is accepted")
+
+        // 9. which rows get a button, on the fake home
+        for d in [".npm/_cacache", ".gradle/caches", ".cache/tool"] { try file("home/\(d)/x", kb: 1500) }
+        for d in ["Library/Caches/com.example.disk", ".cache/disk", ".bun/install/cache"] {
+            try mounted(img, at: "home/\(d)") {
+                try file("home/\(d)/projects/g", kb: 1500)
+                let rows = scan(ScanOpts(locked: ["npm"], nodeRoots: [], nodeAgeDays: 30))
+                func locked(_ s: String) -> Bool? { rows.first { realPath($0.id) == p("home/" + s).path }?.protected }
+                check(locked(d) == true, "a disk mounted on ~/\(d) must have no Clear button")
+                check(locked(".npm/_cacache") == true, "the Locked word npm must lock the npm cache")
+                check(locked(".gradle/caches") == false && locked(".cache/tool") == false, "control: other caches keep their button")
+            }
+        }
+
         makeWritable(base); try? fm.removeItem(at: base)
         print(failed == 0 ? "temp_folders_safety OK" : "temp_folders_safety FAIL: \(failed) unsafe"); exit(failed == 0 ? 0 : 1)
     }

@@ -126,7 +126,7 @@ import Foundation
         check(clearTemp(oc, target: store.path, olderThan: 1, names: ["nested"], now: now, volumes: vols) == .freed(0), "nothing listed is old: nothing freed")
         check(exists("\(s)/old"), "a folder the user did not see must be kept")
         // 0 must act as 1
-        let r = clearTemp(oc, target: store.path, olderThan: 0, names: ["old", "readonly", "nested"], now: now, volumes: vols)
+        let r = clearTemp(oc, target: store.path, olderThan: 0, names: ["old", "readonly", "nested", "recent"], now: now, volumes: vols)
         guard case .freed(let b) = r, b >= 400 * 1024 else { return check(false, "freed size must be measured, got \(r)") }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
         for gone in ["old", "readonly"] { check(!exists("\(s)/\(gone)"), "\(gone) clone must be deleted") }

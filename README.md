@@ -104,7 +104,7 @@ shasum -a 256 -c KS-Cache-Cleaner-<version>.dmg.sha256
 | Docker volume (อาจมีฐานข้อมูล) | — | — |
 | แอปที่ชื่อตรงกับคำในช่อง **Locked** | — | — |
 
-- ทุกการลบต้องกดยืนยันใน panel ก่อน
+- **Clear all** และ **Temp folders** มีหน้ายืนยันก่อนลบ ปุ่มอื่นทำงานทันทีที่กด (ถังขยะ, `node_modules`, Xcode Archives, Time Machine snapshots และ Clear ของแต่ละแถวหรือกลุ่ม)
 - Temp folders: ถ้า `opencode` เป็น symlink ไปดิสก์อื่น จะลบเฉพาะของข้างในปลายทาง ตัว symlink ยังอยู่ ส่วน symlink อื่นไม่แสดงและไม่ลบ
 - ไม่ลบไฟล์ในดิสก์อื่น, disk image หรือ network share ที่ต่ออยู่ตรงโฟลเดอร์ cache/temp หรือข้างใน
 - ล้างอัตโนมัติปิดไว้เป็นค่าเริ่มต้น

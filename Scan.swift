@@ -272,12 +272,13 @@ func scan(_ o: ScanOpts) -> [CacheItem] {
         if skip.contains(sub.path) { continue }
         let n = sub.lastPathComponent
         let (name, detail, app) = describe(n)
-        items.append(CacheItem(id: sub.path, name: name, detail: detail, appPath: app, url: sub, bytes: dirSize(sub), protected: isLocked(n)))
+        items.append(CacheItem(id: sub.path, name: name, detail: detail, appPath: app, url: sub, bytes: dirSize(sub), protected: isLocked(n) || isMountPoint(sub)))
     }
     for (name, rel, detail) in extraDirs {
         let u = home.appendingPathComponent(rel)
         if fm.fileExists(atPath: u.path) {
-            items.append(CacheItem(id: u.path, name: name, detail: detail, appPath: nil, url: u, bytes: dirSize(u), protected: false))
+            items.append(CacheItem(id: u.path, name: name, detail: detail, appPath: nil, url: u, bytes: dirSize(u),
+                                   protected: isLocked(name) || isLocked(u.lastPathComponent) || isMountPoint(u)))
         }
     }
     let dotCache = home.appendingPathComponent(".cache")
@@ -286,7 +287,7 @@ func scan(_ o: ScanOpts) -> [CacheItem] {
         guard (try? sub.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
         let n = sub.lastPathComponent
         // codex-runtimes / gitstatus hold binaries, not just cache
-        let prot = ["codex-runtimes", "gitstatus"].contains(n) || isLocked(n)
+        let prot = ["codex-runtimes", "gitstatus"].contains(n) || isLocked(n) || isMountPoint(sub)
         let (name, detail, app) = describe(n)
         items.append(CacheItem(id: sub.path, name: name, detail: detail, appPath: app, url: sub, bytes: dirSize(sub), protected: prot))
     }
@@ -512,14 +513,16 @@ func tempSize(_ path: String) -> Int64 {
     return Int64((try? u.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0)
 }
 
-/// Newest of modification and change time: files from tar, unzip or `cp -p` keep old
-/// modification dates, only the change time shows they are new. nil = unreadable.
+/// When something last changed; nil = unreadable. A folder that arrived today (tar, unzip, `cp -p`, mv)
+/// can keep an old modification date, but its change time (APFS) or creation time (exFAT) is today.
+/// Folders only: `git clone` from a local path hard-links files, so deleting one clone changes the
+/// change time of files in the others, and they would all look used.
 func changeDate(_ u: URL) -> Date? {
-    guard let v = try? u.resourceValues(forKeys: changeKeys), let m = v.contentModificationDate,
-          let c = v.attributeModificationDate else { return nil }
-    return max(m, c)
+    guard let v = try? u.resourceValues(forKeys: changeKeys), let isDir = v.isDirectory,
+          let m = v.contentModificationDate, let c = v.attributeModificationDate else { return nil }
+    return isDir ? max(m, c, v.creationDate ?? c) : m
 }
-let changeKeys: Set<URLResourceKey> = [.contentModificationDateKey, .attributeModificationDateKey]
+let changeKeys: Set<URLResourceKey> = [.isDirectoryKey, .contentModificationDateKey, .attributeModificationDateKey, .creationDateKey]
 
 /// Newest change in a file, or in a folder and everything inside it (for the row text).
 func lastChange(_ path: String) -> Date? {
