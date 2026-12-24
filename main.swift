@@ -271,7 +271,7 @@ struct TempConfirm: View {
                     m.oldCount = nil
                     let days = p.tempCloneDays
                     let r = await Task.detached { () -> (count: Int, bytes: Int64) in
-                        let c = oldClones(in: target, days: days)
+                        let c = Array(oldClones(in: target, days: days))
                         return (c.count, c.reduce(0) { $0 + dirSize($1) })
                     }.value
                     if !Task.isCancelled { m.oldCount = r }   // days changed meanwhile: a newer count is running

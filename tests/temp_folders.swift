@@ -13,7 +13,7 @@ import Foundation
     static func main() throws {
         defer { cleanUp() }
         // noon, so "last 24 hours" and "today" are different limits at any time the test runs
-        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval((12 + 24 * 400) * 3600)
         func dir(_ p: String) throws -> URL {
             let u = base.appendingPathComponent(p)
             try fm.createDirectory(at: u, withIntermediateDirectories: true); return u
@@ -83,6 +83,7 @@ import Foundation
         // old clones only
         try link("T/opencode", to: store)
         let s = "Volumes/Disk/storage/opencode"
+        try age("\(s)/x", hours: 0)      // in use "today"; everything else is made on the real clock, long before `now`
         try file("\(s)/old/.git/HEAD"); try age("\(s)/old", hours: 72)
         try file("\(s)/readonly/pkg/f"); try age("\(s)/readonly", hours: 72)
         try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: base.appendingPathComponent("\(s)/readonly/pkg").path)
@@ -109,10 +110,10 @@ import Foundation
         clearTemp(oc, target: store.path, olderThan: 7, now: now, volumes: vols)
         check(exists("\(s)/two"), "2-day clone must survive a 7-day limit")
 
-        // "today" on a 25-hour day (New York, 1 Nov 2026): 24.25 h ago is still today
+        // "today" on a 25-hour day (New York, 7 Nov 2027): 24.25 h ago is still today
         let tz = NSTimeZone.default
         NSTimeZone.default = TimeZone(identifier: "America/New_York")!
-        let late = ISO8601DateFormatter().date(from: "2026-11-01T23:30:00-05:00")!
+        let late = ISO8601DateFormatter().date(from: "2027-11-07T23:30:00-05:00")!
         try file("\(s)/dst/f"); try age("\(s)/dst", hours: now.timeIntervalSince(late) / 3600 + 24.25)
         clearTemp(oc, target: store.path, olderThan: 1, now: late, volumes: vols)
         NSTimeZone.default = tz
