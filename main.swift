@@ -270,11 +270,11 @@ struct Panel: View {
                     Button("Cancel") { m.confirm = false }
                     Spacer()
                     Button("Clear") { m.confirm = false; m.perform(m.bulk) }
-                        .buttonStyle(.borderedProminent).tint(.red)
+                        .buttonStyle(.borderedProminent).tint(.red).disabled(m.busy || m.bulk.contains(where: m.isStale))
                 }
             } else {
                 HStack {
-                    Button("Clear all (\(fmt(m.clearable)))") { m.confirm = true }.disabled(m.busy || m.clearable == 0)
+                    Button("Clear all (\(fmt(m.clearable)))") { m.confirm = true }.disabled(m.busy || m.clearable == 0 || m.bulk.contains(where: m.isStale))
                     Spacer()
                     Button("Quit") { NSApp.terminate(nil) }
                         .keyboardShortcut("q", modifiers: .command)
