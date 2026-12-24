@@ -18,9 +18,9 @@ import Foundation
         for r in fm.subpaths(atPath: p(s).path) ?? [] { try fm.setAttributes([.modificationDate: d], ofItemAtPath: p(s).appendingPathComponent(r).path) }
         try fm.setAttributes([.modificationDate: d], ofItemAtPath: p(s).path)
     }
-    static func mounted(_ img: String, at s: String, _ body: () throws -> Void) throws {
+    static func mounted(_ img: String, at s: String, owners: Bool = true, _ body: () throws -> Void) throws {
         try fm.createDirectory(at: p(s), withIntermediateDirectories: true)
-        let (code, out) = run(["/usr/bin/hdiutil", "attach", img, "-nobrowse", "-owners", "on", "-mountpoint", p(s).path], timeout: 60)
+        let (code, out) = run(["/usr/bin/hdiutil", "attach", img, "-nobrowse", "-owners", owners ? "on" : "off", "-mountpoint", p(s).path], timeout: 60)
         guard code == 0 else { print("cannot mount test image: \(out)"); exit(2) }
         defer { _ = run(["/usr/bin/hdiutil", "detach", p(s).path, "-force"], timeout: 60) }
         try body()
@@ -139,7 +139,8 @@ import Foundation
         // 7. exFAT has no change time, only a creation time
         let ex = p("ex.dmg").path
         _ = run(["/usr/bin/hdiutil", "create", "-size", "20m", "-fs", "ExFAT", "-volname", "KSCCEX", "-quiet", ex], timeout: 60)
-        try mounted(ex, at: "Volumes/Ex") {
+        // owners off: on the CI runner an exFAT root mounted with owners on is not writable; this case only checks dates
+        try mounted(ex, at: "Volumes/Ex", owners: false) {
             try fm.createDirectory(at: p("Volumes/Ex/opencode"), withIntermediateDirectories: true)
             _ = run(["/usr/bin/tar", "-C", p("Volumes/Ex/opencode").path, "-xf", p("r.tar").path], timeout: 30)
             check(exists("Volumes/Ex/opencode/repo/sub/f") && oldClones(in: p("Volumes/Ex/opencode").path, days: 1).isEmpty,
